@@ -35,6 +35,7 @@ async function apiFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
 
   const res = await fetch(path, {
     ...init,
+    credentials: 'same-origin',
     headers,
   });
 
@@ -47,6 +48,14 @@ async function apiFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
 
 export function fetchAuthConfig(): Promise<AuthConfig> {
   return apiFetch<AuthConfig>('/api/auth/config');
+}
+
+export function fetchCurrentSession(): Promise<{ token: string | null; user: AuthUser | null }> {
+  return apiFetch<{ token: string | null; user: AuthUser | null }>('/api/auth/session');
+}
+
+export function logoutApi(): Promise<{ ok: boolean }> {
+  return apiFetch<{ ok: boolean }>('/api/auth/logout', { method: 'POST' });
 }
 
 export function fetchGoogleAuthUrl(): Promise<{ url: string; callbackUrl: string }> {

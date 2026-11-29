@@ -1,0 +1,66 @@
+plugins {
+    id 'com.android.application'
+}
+
+def rawAppUrl = (project.hasProperty('appUrl') && project.property('appUrl').toString().trim())
+        ? project.property('appUrl').toString().trim()
+        : 'https://ais-pre-naikfg53sia6sorqgnxwjz-702625055292.europe-west3.run.app'
+def cleanAppUrl = rawAppUrl.replaceAll('/+$', '')
+def parsedUri = new java.net.URI(cleanAppUrl)
+def appHost = parsedUri.host ?: 'ais-pre-naikfg53sia6sorqgnxwjz-702625055292.europe-west3.run.app'
+
+def hasReleaseKeystore = System.getenv('KEYSTORE_PATH') != null &&
+        file(System.getenv('KEYSTORE_PATH')).exists() &&
+        System.getenv('ANDROID_KEYSTORE_PASSWORD') != null &&
+        System.getenv('ANDROID_KEY_ALIAS') != null &&
+        System.getenv('ANDROID_KEY_PASSWORD') != null
+
+android {
+    namespace 'ir.hamzaman.app'
+    compileSdk 34
+
+    defaultConfig {
+        applicationId 'ir.hamzaman.app'
+        minSdk 24
+        targetSdk 34
+        versionCode 1
+        versionName '1.0.0'
+
+        resValue 'string', 'launch_url', cleanAppUrl
+        resValue 'string', 'host_name', appHost
+        resValue 'string', 'provider_authority', 'ir.hamzaman.app.fileprovider'
+        manifestPlaceholders = [appHost: appHost]
+    }
+
+    signingConfigs {
+        if (hasReleaseKeystore) {
+            release {
+                storeFile file(System.getenv('KEYSTORE_PATH'))
+                storePassword System.getenv('ANDROID_KEYSTORE_PASSWORD')
+                keyAlias System.getenv('ANDROID_KEY_ALIAS')
+                keyPassword System.getenv('ANDROID_KEY_PASSWORD')
+            }
+        }
+    }
+
+    buildTypes {
+        debug {
+            minifyEnabled false
+        }
+        release {
+            minifyEnabled false
+            // Always sign so the built APK installs directly on Android devices
+            signingConfig hasReleaseKeystore ? signingConfigs.release : signingConfigs.debug
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
+
+dependencies {
+    implementation 'androidx.browser:browser:1.8.0'
+    implementation 'com.google.androidbrowserhelper:androidbrowserhelper:2.5.0'
+}

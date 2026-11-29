@@ -94,7 +94,7 @@ export const AvailabilityView: React.FC<AvailabilityViewProps> = ({
   );
 
   const totalWorkMinutes = Math.max(60, workEnd - workStart);
-  const freePercent = Math.round((totalFreeMinutes / totalWorkMinutes) * 100);
+  const freePercent = Math.min(100, Math.max(0, Math.round((totalFreeMinutes / totalWorkMinutes) * 100)));
 
   return (
     <div className="space-y-5">

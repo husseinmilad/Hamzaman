@@ -1,8 +1,17 @@
 node_modules/
 build/
 dist/
+dev-dist/
+data/
 coverage/
 .DS_Store
 *.log
 .env*
 !.env.example
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+android/.idea/
+*.jks
+*.keystore

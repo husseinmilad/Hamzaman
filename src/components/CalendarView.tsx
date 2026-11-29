@@ -111,19 +111,21 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
     [items]
   );
 
+  const effectiveFilter = !requireApproval && filter === 'pending' ? 'all' : filter;
+
   const dayItems = useMemo(() => {
     return items
       .filter((item) => item.jalaliDate === selectedDateKey)
       .filter((item) => {
-        if (filter === 'pending')
+        if (effectiveFilter === 'pending')
           return item.status === 'pending_approval' || item.status === 'reschedule_requested';
-        if (filter === 'approved') return item.status === 'approved' || item.status === 'completed';
-        if (filter === 'meetings') return item.type === 'meeting';
-        if (filter === 'events') return item.type === 'event';
+        if (effectiveFilter === 'approved') return item.status === 'approved' || item.status === 'completed';
+        if (effectiveFilter === 'meetings') return item.type === 'meeting';
+        if (effectiveFilter === 'events') return item.type === 'event';
         return true;
       })
       .sort((a, b) => a.startMinutes - b.startMinutes);
-  }, [items, selectedDateKey, filter]);
+  }, [items, selectedDateKey, effectiveFilter]);
 
   const selectedParsed = parseJalaliKey(selectedDateKey);
 
@@ -368,7 +370,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                 type="button"
                 onClick={() => setFilter(tab.id as typeof filter)}
                 className={`flex-1 min-h-[38px] px-3 text-xs font-semibold rounded-lg whitespace-nowrap transition-colors cursor-pointer ${
-                  filter === tab.id
+                  effectiveFilter === tab.id
                     ? 'bg-white text-[#1E3A5F] shadow-2xs'
                     : 'text-slate-600 hover:text-[#0F172A]'
                 }`}

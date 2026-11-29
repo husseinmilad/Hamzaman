@@ -5,16 +5,23 @@ import { formatMinutesToPersianTime, getTodayJalaliKey } from '../utils/jalali';
 export function useNotificationsAndReminders(params: {
   notifications: AppNotification[];
   items: ScheduleItem[];
+  isLoaded: boolean;
   browserNotificationsEnabled: boolean;
   onPushToast: (toast: Omit<ToastMessage, 'id'>) => void;
 }) {
-  const { notifications, items, browserNotificationsEnabled, onPushToast } = params;
+  const { notifications, items, isLoaded, browserNotificationsEnabled, onPushToast } = params;
   const seenNotifIdsRef = useRef<Set<string>>(new Set());
   const initializedRef = useRef(false);
   const remindedKeysRef = useRef<Set<string>>(new Set());
 
   // 1. Live cross-device notification alerts when new unread notifications arrive
   useEffect(() => {
+    if (!isLoaded) {
+      initializedRef.current = false;
+      seenNotifIdsRef.current.clear();
+      return;
+    }
+
     if (!initializedRef.current) {
       notifications.forEach((n) => seenNotifIdsRef.current.add(n.id));
       initializedRef.current = true;
@@ -59,7 +66,7 @@ export function useNotificationsAndReminders(params: {
         }
       }
     });
-  }, [notifications, browserNotificationsEnabled, onPushToast]);
+  }, [notifications, isLoaded, browserNotificationsEnabled, onPushToast]);
 
   // 2. Smart Pre-Meeting Reminder Scheduler (checks every 30s)
   useEffect(() => {

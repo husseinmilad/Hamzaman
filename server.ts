@@ -7,21 +7,84 @@ import Database from 'better-sqlite3';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import { WebSocketServer, WebSocket } from 'ws';
 
-const PORT = 3000;
+const PORT = Number(process.env.PORT) || 3000;
 const IS_PROD = process.env.NODE_ENV === 'production';
 
 // Ephemeral in-memory fallback if SESSION_SECRET is unset (never stored in .env.example)
 const SESSION_SECRET = process.env.SESSION_SECRET || crypto.randomBytes(32).toString('hex');
 
 const DEFAULT_APP_URL = 'https://ais-dev-naikfg53sia6sorqgnxwjz-702625055292.europe-west3.run.app';
+const SESSION_COOKIE_NAME = 'hamzaman_session';
 
-function getAppUrl(): string {
+function getAppUrl(req?: Request): string {
+  if (req) {
+    const rawHost = String(req.headers['x-forwarded-host'] || req.headers.host || '')
+      .split(',')[0]
+      .trim();
+    const rawProto = String(req.headers['x-forwarded-proto'] || req.protocol || 'https')
+      .split(',')[0]
+      .trim();
+    if (rawHost) {
+      const hostOnly = rawHost.split(':')[0].toLowerCase();
+      if (hostOnly.endsWith('.run.app')) {
+        return `https://${rawHost}`.replace(/\/+$/, '');
+      }
+      if (hostOnly === 'localhost' || hostOnly === '127.0.0.1') {
+        const proto = rawProto === 'https' ? 'https' : 'http';
+        return `${proto}://${rawHost}`.replace(/\/+$/, '');
+      }
+    }
+  }
   const raw = (process.env.APP_URL || DEFAULT_APP_URL).trim();
   return raw.replace(/\/+$/, '');
 }
 
-function getGoogleCallbackUrl(): string {
-  return `${getAppUrl()}/auth/google/callback`;
+function getGoogleCallbackUrl(req?: Request): string {
+  return `${getAppUrl(req)}/auth/google/callback`;
+}
+
+function parseCookies(cookieHeader: string | undefined): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (!cookieHeader) return out;
+  for (const part of cookieHeader.split(';')) {
+    const idx = part.indexOf('=');
+    if (idx <= 0) continue;
+    const key = part.slice(0, idx).trim();
+    const val = part.slice(idx + 1).trim();
+    try {
+      out[key] = decodeURIComponent(val);
+    } catch {
+      out[key] = val;
+    }
+  }
+  return out;
+}
+
+function setSessionCookie(req: Request, res: Response, token: string) {
+  const isHttps = getAppUrl(req).startsWith('https://');
+  const maxAge = 7 * 24 * 60 * 60;
+  const parts = [
+    `${SESSION_COOKIE_NAME}=${encodeURIComponent(token)}`,
+    'Path=/',
+    'HttpOnly',
+    `Max-Age=${maxAge}`,
+    isHttps ? 'SameSite=None' : 'SameSite=Lax',
+  ];
+  if (isHttps) parts.push('Secure');
+  res.setHeader('Set-Cookie', parts.join('; '));
+}
+
+function clearSessionCookie(req: Request, res: Response) {
+  const isHttps = getAppUrl(req).startsWith('https://');
+  const parts = [
+    `${SESSION_COOKIE_NAME}=`,
+    'Path=/',
+    'HttpOnly',
+    'Max-Age=0',
+    isHttps ? 'SameSite=None' : 'SameSite=Lax',
+  ];
+  if (isHttps) parts.push('Secure');
+  res.setHeader('Set-Cookie', parts.join('; '));
 }
 
 // --- SQLite Persistent Storage ---
@@ -566,25 +629,56 @@ function getWorkgroupRow(groupId: string): DbGroupRow | undefined {
 }
 
 // --- Auth & Google OAuth 2.0 Routes ---
-app.get('/api/auth/config', (_req, res) => {
+app.get('/api/auth/config', (req, res) => {
   const googleConfigured = Boolean(
     process.env.GOOGLE_CLIENT_ID?.trim() && process.env.GOOGLE_CLIENT_SECRET?.trim()
   );
   res.json({
     googleConfigured,
-    appUrl: getAppUrl(),
-    callbackUrl: getGoogleCallbackUrl(),
+    appUrl: getAppUrl(req),
+    callbackUrl: getGoogleCallbackUrl(req),
   });
 });
 
-app.get('/api/auth/google/url', (_req, res) => {
+// Restores session on Android APK (TWA) / standalone PWA via HttpOnly cookie
+app.get('/api/auth/session', (req, res) => {
+  const cookies = parseCookies(req.headers.cookie);
+  const rawToken = cookies[SESSION_COOKIE_NAME];
+  if (!rawToken) {
+    res.json({ token: null, user: null });
+    return;
+  }
+  const payload = verifySessionToken(rawToken);
+  if (!payload) {
+    clearSessionCookie(req, res);
+    res.json({ token: null, user: null });
+    return;
+  }
+  const userRow = db
+    .prepare('SELECT * FROM users WHERE uid = ?')
+    .get(payload.uid) as DbUserRow | undefined;
+  if (!userRow) {
+    clearSessionCookie(req, res);
+    res.json({ token: null, user: null });
+    return;
+  }
+  res.json({ token: rawToken, user: mapUser(userRow) });
+});
+
+app.post('/api/auth/logout', (req, res) => {
+  clearSessionCookie(req, res);
+  res.json({ ok: true });
+});
+
+app.get('/api/auth/google/url', (req, res) => {
   const clientId = process.env.GOOGLE_CLIENT_ID?.trim();
   const clientSecret = process.env.GOOGLE_CLIENT_SECRET?.trim();
+  const callbackUrl = getGoogleCallbackUrl(req);
   if (!clientId || !clientSecret) {
     res.status(503).json({
       error:
         'تنظیمات Google OAuth (GOOGLE_CLIENT_ID و GOOGLE_CLIENT_SECRET) هنوز در متغیرهای محیطی ثبت نشده است.',
-      callbackUrl: getGoogleCallbackUrl(),
+      callbackUrl,
     });
     return;
   }
@@ -592,7 +686,7 @@ app.get('/api/auth/google/url', (_req, res) => {
   const state = createOAuthState();
   const params = new URLSearchParams({
     client_id: clientId,
-    redirect_uri: getGoogleCallbackUrl(),
+    redirect_uri: callbackUrl,
     response_type: 'code',
     scope: 'openid email profile',
     access_type: 'online',
@@ -602,7 +696,7 @@ app.get('/api/auth/google/url', (_req, res) => {
 
   res.json({
     url: `https://accounts.google.com/o/oauth2/v2/auth?${params.toString()}`,
-    callbackUrl: getGoogleCallbackUrl(),
+    callbackUrl,
   });
 });
 
@@ -692,7 +786,7 @@ async function handleGoogleCallback(req: Request, res: Response) {
         code,
         client_id: clientId,
         client_secret: clientSecret,
-        redirect_uri: getGoogleCallbackUrl(),
+        redirect_uri: getGoogleCallbackUrl(req),
         grant_type: 'authorization_code',
       }),
     });
@@ -754,6 +848,7 @@ async function handleGoogleCallback(req: Request, res: Response) {
 
     const freshUser = db.prepare('SELECT * FROM users WHERE uid = ?').get(uid) as DbUserRow;
     const token = signSessionToken(uid, email);
+    setSessionCookie(req, res, token);
 
     res
       .status(200)

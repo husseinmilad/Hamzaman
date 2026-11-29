@@ -37,9 +37,11 @@ import {
   deleteScheduleItemApi,
   fetchAuthConfig,
   fetchBootstrap,
+  fetchCurrentSession,
   fetchGoogleAuthUrl,
   fetchWorkgroupState,
   getSessionToken,
+  logoutApi,
   markAllNotificationsReadApi,
   markNotificationReadApi,
   removeMemberApi,
@@ -210,15 +212,35 @@ export default function App() {
     setOnlineUids(state.onlineUids);
   }, []);
 
-  // Load Google OAuth configuration on initial mount
+  // Load Google OAuth config and restore HttpOnly session (for Android APK/TWA & PWA)
   useEffect(() => {
-    fetchAuthConfig()
-      .then((cfg) => setAuthConfig(cfg))
-      .catch(() => {
-        setAuthConfig(null);
-      })
-      .finally(() => setAuthReady(true));
-  }, []);
+    let active = true;
+    (async () => {
+      try {
+        const [cfg, session] = await Promise.all([
+          fetchAuthConfig().catch(() => null),
+          fetchCurrentSession().catch(() => ({ token: null, user: null })),
+        ]);
+        if (!active) return;
+        setAuthConfig(cfg);
+        if (session?.token && session?.user) {
+          setSessionToken(session.token);
+          setUser(session.user);
+          try {
+            await loadBootstrap();
+          } catch {
+            setSessionToken(null);
+            setUser(null);
+          }
+        }
+      } finally {
+        if (active) setAuthReady(true);
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, [loadBootstrap]);
 
   // Listen for Google OAuth popup postMessage callback
   useEffect(() => {
@@ -351,6 +373,7 @@ export default function App() {
   useNotificationsAndReminders({
     notifications,
     items,
+    isLoaded: Boolean(user && workgroupsLoaded),
     browserNotificationsEnabled,
     onPushToast: pushToast,
   });
@@ -380,6 +403,17 @@ export default function App() {
     setAuthError(null);
     try {
       const { url } = await fetchGoogleAuthUrl();
+      const isStandaloneApp =
+        window.matchMedia('(display-mode: standalone)').matches ||
+        window.matchMedia('(display-mode: fullscreen)').matches ||
+        document.referrer.startsWith('android-app://');
+
+      // On Android APK (TWA) or installed PWA, full-page redirect works cleanly via HttpOnly cookie
+      if (isStandaloneApp && window.top === window.self) {
+        window.location.href = url;
+        return;
+      }
+
       const width = 540;
       const height = 680;
       const left = Math.max(0, Math.round(window.screenX + (window.outerWidth - width) / 2));
@@ -390,6 +424,10 @@ export default function App() {
         `width=${width},height=${height},left=${left},top=${top},menubar=no,toolbar=no,status=no`
       );
       if (!popup) {
+        if (window.top === window.self) {
+          window.location.href = url;
+          return;
+        }
         setAuthError(
           'مرورگر پنجره ورود گوگل را مسدود کرده است. لطفاً اجازه باز شدن پاپ‌آپ (Popup) را فعال کرده و دوباره تلاش کنید.'
         );
@@ -404,6 +442,7 @@ export default function App() {
   };
 
   const handleSignOut = () => {
+    logoutApi().catch(() => {});
     setSessionToken(null);
     setUser(null);
     setWorkgroups([]);
@@ -1149,6 +1188,7 @@ export default function App() {
       {/* Schedule Create / Edit Bottom Sheet */}
       {sheetState.open && (
         <ScheduleItemSheet
+          key={sheetState.editingItem?.id || 'new'}
           isOpen={sheetState.open}
           editingItem={sheetState.editingItem}
           defaultJalaliDate={sheetState.defaultJalaliDate}
