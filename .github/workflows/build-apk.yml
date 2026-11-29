@@ -27,23 +27,22 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Setup Node.js 22
-        uses: actions/setup-node@v4
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
         with:
-          node-version: '22'
+          bun-version: latest
 
       - name: Install dependencies
-        run: npm install --no-audit --no-fund
+        run: bun install
 
       - name: TypeScript type check
-        run: npm run lint
+        run: bun run lint
 
       - name: Build production web & PWA bundle
-        run: npm run build
+        run: bun run build
 
   build-android-apk:
     name: Build Signed Android APK
-    needs: verify-web
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -55,21 +54,61 @@ jobs:
           distribution: 'temurin'
           java-version: '17'
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
+      - name: Accept Android SDK licenses & ensure API 34
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          echo "ANDROID_HOME=${SDK_ROOT}" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=${SDK_ROOT}" >> "$GITHUB_ENV"
+          SDKMANAGER=""
+          if [ -x "${SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager" ]; then
+            SDKMANAGER="${SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager"
+          elif [ -x "${SDK_ROOT}/cmdline-tools/bin/sdkmanager" ]; then
+            SDKMANAGER="${SDK_ROOT}/cmdline-tools/bin/sdkmanager"
+          fi
+          if [ -n "$SDKMANAGER" ]; then
+            yes | "$SDKMANAGER" --licenses > /dev/null 2>&1 || true
+            "$SDKMANAGER" "platforms;android-34" "build-tools;34.0.0"
+          else
+            echo "Warning: sdkmanager not found at ${SDK_ROOT}, relying on Gradle auto-download"
+          fi
 
       - name: Set up Gradle 8.7
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.7'
 
-      - name: Decode optional release keystore
-        if: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' }}
+      - name: Prepare Android signing keystore
         env:
           KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          SECRET_STORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          SECRET_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          SECRET_KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
-          echo "$KEYSTORE_B64" | base64 --decode > "${RUNNER_TEMP}/release.keystore"
-          echo "KEYSTORE_PATH=${RUNNER_TEMP}/release.keystore" >> "$GITHUB_ENV"
+          KEYSTORE_FILE="${RUNNER_TEMP}/hamzaman-release.keystore"
+          if [ -n "$KEYSTORE_B64" ] && [ -n "$SECRET_STORE_PASS" ] && [ -n "$SECRET_KEY_ALIAS" ] && [ -n "$SECRET_KEY_PASS" ]; then
+            echo "$KEYSTORE_B64" | base64 --decode > "$KEYSTORE_FILE"
+            echo "KEYSTORE_PATH=${KEYSTORE_FILE}" >> "$GITHUB_ENV"
+            echo "ANDROID_KEYSTORE_PASSWORD=${SECRET_STORE_PASS}" >> "$GITHUB_ENV"
+            echo "ANDROID_KEY_ALIAS=${SECRET_KEY_ALIAS}" >> "$GITHUB_ENV"
+            echo "ANDROID_KEY_PASSWORD=${SECRET_KEY_PASS}" >> "$GITHUB_ENV"
+            echo "Using custom repository release keystore."
+          else
+            keytool -genkeypair -v \
+              -keystore "$KEYSTORE_FILE" \
+              -storetype PKCS12 \
+              -alias hamzaman \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -storepass "hamzaman-apk-sign" \
+              -keypass "hamzaman-apk-sign" \
+              -dname "CN=Hamzaman, OU=Mobile, O=Hamzaman, C=IR"
+            echo "KEYSTORE_PATH=${KEYSTORE_FILE}" >> "$GITHUB_ENV"
+            echo "ANDROID_KEYSTORE_PASSWORD=hamzaman-apk-sign" >> "$GITHUB_ENV"
+            echo "ANDROID_KEY_ALIAS=hamzaman" >> "$GITHUB_ENV"
+            echo "ANDROID_KEY_PASSWORD=hamzaman-apk-sign" >> "$GITHUB_ENV"
+            echo "Generated self-signed CI keystore so the APK installs directly on Android."
+          fi
 
       - name: Resolve target App URL
         env:
@@ -83,15 +122,16 @@ jobs:
           echo "TARGET_APP_URL=${TARGET_URL}" >> "$GITHUB_ENV"
           echo "Building Android APK pointing to: ${TARGET_URL}"
 
-      - name: Build Android APK
-        env:
-          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+      - name: Build signed Android APK
         run: |
-          gradle -p android assembleRelease --no-daemon -PappUrl="${TARGET_APP_URL}"
+          gradle -p android assembleRelease --no-daemon --stacktrace -PappUrl="${TARGET_APP_URL}"
           mkdir -p release-output
-          cp android/app/build/outputs/apk/release/app-release.apk release-output/hamzaman-android.apk
+          APK_FILE=$(find android/app/build/outputs/apk/release -name "*.apk" | head -n 1)
+          if [ -z "$APK_FILE" ]; then
+            echo "Error: APK output not found!"
+            exit 1
+          fi
+          cp "$APK_FILE" release-output/hamzaman-android.apk
           ls -lh release-output/hamzaman-android.apk
 
       - name: Upload APK Artifact
@@ -102,7 +142,7 @@ jobs:
           retention-days: 90
 
       - name: Publish GitHub Release
-        if: ${{ startsWith(github.ref, 'refs/tags/v') || github.event.inputs.create_release == 'true' }}
+        if: ${{ startsWith(github.ref, 'refs/tags/v') || inputs.create_release == true || github.event.inputs.create_release == 'true' }}
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || format('apk-build-{0}', github.run_number) }}

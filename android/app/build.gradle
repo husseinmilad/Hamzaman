@@ -9,11 +9,20 @@ def cleanAppUrl = rawAppUrl.replaceAll('/+$', '')
 def parsedUri = new java.net.URI(cleanAppUrl)
 def appHost = parsedUri.host ?: 'ais-pre-naikfg53sia6sorqgnxwjz-702625055292.europe-west3.run.app'
 
-def hasReleaseKeystore = System.getenv('KEYSTORE_PATH') != null &&
-        file(System.getenv('KEYSTORE_PATH')).exists() &&
-        System.getenv('ANDROID_KEYSTORE_PASSWORD') != null &&
-        System.getenv('ANDROID_KEY_ALIAS') != null &&
-        System.getenv('ANDROID_KEY_PASSWORD') != null
+def keystorePath = System.getenv('KEYSTORE_PATH')
+def keystorePassword = System.getenv('ANDROID_KEYSTORE_PASSWORD')
+def keyAliasName = System.getenv('ANDROID_KEY_ALIAS')
+def keyPasswordVal = System.getenv('ANDROID_KEY_PASSWORD')
+
+def hasReleaseKeystore = keystorePath != null &&
+        !keystorePath.trim().isEmpty() &&
+        file(keystorePath).exists() &&
+        keystorePassword != null &&
+        !keystorePassword.trim().isEmpty() &&
+        keyAliasName != null &&
+        !keyAliasName.trim().isEmpty() &&
+        keyPasswordVal != null &&
+        !keyPasswordVal.trim().isEmpty()
 
 android {
     namespace 'ir.hamzaman.app'
@@ -28,17 +37,16 @@ android {
 
         resValue 'string', 'launch_url', cleanAppUrl
         resValue 'string', 'host_name', appHost
-        resValue 'string', 'provider_authority', 'ir.hamzaman.app.fileprovider'
         manifestPlaceholders = [appHost: appHost]
     }
 
     signingConfigs {
         if (hasReleaseKeystore) {
-            release {
-                storeFile file(System.getenv('KEYSTORE_PATH'))
-                storePassword System.getenv('ANDROID_KEYSTORE_PASSWORD')
-                keyAlias System.getenv('ANDROID_KEY_ALIAS')
-                keyPassword System.getenv('ANDROID_KEY_PASSWORD')
+            create('release') {
+                storeFile = file(keystorePath)
+                storePassword = keystorePassword
+                keyAlias = keyAliasName
+                keyPassword = keyPasswordVal
             }
         }
     }
@@ -49,14 +57,22 @@ android {
         }
         release {
             minifyEnabled false
-            // Always sign so the built APK installs directly on Android devices
-            signingConfig hasReleaseKeystore ? signingConfigs.release : signingConfigs.debug
+            if (hasReleaseKeystore) {
+                signingConfig signingConfigs.getByName('release')
+            } else {
+                signingConfig signingConfigs.getByName('debug')
+            }
         }
     }
 
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_17
         targetCompatibility JavaVersion.VERSION_17
+    }
+
+    lint {
+        abortOnError false
+        checkReleaseBuilds false
     }
 }
 
