@@ -142,13 +142,13 @@ export const OnboardingView: React.FC<OnboardingViewProps> = ({
           </div>
         </div>
 
-        {/* Pending Gmail Invitations */}
+        {/* Pending Email Invitations */}
         {incomingInvites.length > 0 && (
           <section className="bg-white rounded-3xl border border-[#0D9488]/40 p-5 sm:p-6">
             <div className="flex items-center gap-2.5 text-[#0F766E]">
               <Mail className="h-5 w-5" />
               <h2 className="text-base font-bold">
-                دعوت‌نامه‌های ارسال‌شده به جیمیل شما ({toPersianDigits(incomingInvites.length)})
+                دعوت‌نامه‌های ارسال‌شده به ایمیل شما ({toPersianDigits(incomingInvites.length)})
               </h2>
             </div>
             <p className="mt-1 text-xs text-slate-500">
@@ -211,7 +211,7 @@ export const OnboardingView: React.FC<OnboardingViewProps> = ({
                 ساخت گروه هماهنگی جدید
               </h1>
               <p className="text-xs text-slate-500 mt-0.5">
-                گروه کاری، پروژه‌ای یا شخصی بسازید و همکاران یا افراد دیگر را با جیمیل دعوت کنید.
+                گروه کاری، پروژه‌ای یا شخصی بسازید و همکاران یا افراد دیگر را با ایمیل دعوت کنید.
               </p>
             </div>
           </div>

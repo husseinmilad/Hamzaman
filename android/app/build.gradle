@@ -2,13 +2,6 @@ plugins {
     id 'com.android.application'
 }
 
-def rawAppUrl = (project.hasProperty('appUrl') && project.property('appUrl').toString().trim())
-        ? project.property('appUrl').toString().trim()
-        : 'https://ais-dev-naikfg53sia6sorqgnxwjz-702625055292.europe-west3.run.app'
-def cleanAppUrl = rawAppUrl.replaceAll('/+$', '')
-def parsedUri = new java.net.URI(cleanAppUrl)
-def appHost = parsedUri.host ?: 'ais-dev-naikfg53sia6sorqgnxwjz-702625055292.europe-west3.run.app'
-
 def keystorePath = System.getenv('KEYSTORE_PATH')
 def keystorePassword = System.getenv('ANDROID_KEYSTORE_PASSWORD')
 def keyAliasName = System.getenv('ANDROID_KEY_ALIAS')
@@ -32,12 +25,8 @@ android {
         applicationId 'ir.hamzaman.app'
         minSdk 24
         targetSdk 34
-        versionCode 1
-        versionName '1.0.0'
-
-        resValue 'string', 'launch_url', cleanAppUrl
-        resValue 'string', 'host_name', appHost
-        manifestPlaceholders = [appHost: appHost]
+        versionCode 2
+        versionName '2.0.0'
     }
 
     signingConfigs {
@@ -77,6 +66,6 @@ android {
 }
 
 dependencies {
-    implementation 'androidx.browser:browser:1.8.0'
-    implementation 'com.google.androidbrowserhelper:androidbrowserhelper:2.5.0'
+    implementation 'androidx.webkit:webkit:1.11.0'
+    implementation 'androidx.core:core:1.13.1'
 }

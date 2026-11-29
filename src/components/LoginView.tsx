@@ -5,48 +5,116 @@ import {
   Users,
   ShieldCheck,
   Loader2,
-  Copy,
+  Eye,
+  EyeOff,
+  Mail,
+  Lock,
+  User as UserIcon,
+  Server,
+  ChevronDown,
+  ChevronUp,
   Check,
-  Info,
 } from 'lucide-react';
-import type { AuthConfig } from '../types';
+import {
+  getCustomSyncServerUrl,
+  isBundledAndroidApp,
+  testSyncServerUrl,
+} from '../services/apiService';
 import { PWAInstallButton } from './PWAInstallButton';
 
 interface LoginViewProps {
-  authConfig: AuthConfig | null;
-  onSignIn: () => Promise<void>;
+  onLogin: (params: { email: string; password: string }) => Promise<void>;
+  onRegister: (params: { displayName: string; email: string; password: string }) => Promise<void>;
+  onChangeSyncServer?: (url: string) => void;
   errorMessage: string | null;
 }
 
 export const LoginView: React.FC<LoginViewProps> = ({
-  authConfig,
-  onSignIn,
+  onLogin,
+  onRegister,
+  onChangeSyncServer,
   errorMessage,
 }) => {
-  const [signingIn, setSigningIn] = useState(false);
+  const [mode, setMode] = useState<'login' | 'register'>('login');
+  const [displayName, setDisplayName] = useState('');
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+  const [localError, setLocalError] = useState<string | null>(null);
   const [heroLoaded, setHeroLoaded] = useState(true);
   const [emblemLoaded, setEmblemLoaded] = useState(true);
-  const [copiedUrl, setCopiedUrl] = useState(false);
 
-  const handleLogin = async () => {
-    setSigningIn(true);
+  // Optional sync server toggle (only shown inside standalone Android APK)
+  const isAndroidApk = isBundledAndroidApp();
+  const [showSyncSettings, setShowSyncSettings] = useState(false);
+  const [syncUrlInput, setSyncUrlInput] = useState(() => getCustomSyncServerUrl());
+  const [testingSync, setTestingSync] = useState(false);
+  const [syncMessage, setSyncMessage] = useState<{ tone: 'ok' | 'err'; text: string } | null>(null);
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setLocalError(null);
+
+    const cleanedEmail = email.trim().toLowerCase();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanedEmail)) {
+      setLocalError('لطفاً یک آدرس ایمیل معتبر وارد کنید.');
+      return;
+    }
+    if (password.length < 6) {
+      setLocalError('رمز عبور باید حداقل ۶ کاراکتر باشد.');
+      return;
+    }
+    if (mode === 'register' && displayName.trim().length < 2) {
+      setLocalError('لطفاً نام و نام خانوادگی خود را وارد کنید (حداقل ۲ حرف).');
+      return;
+    }
+
+    setSubmitting(true);
     try {
-      await onSignIn();
+      if (mode === 'register') {
+        await onRegister({
+          displayName: displayName.trim(),
+          email: cleanedEmail,
+          password,
+        });
+      } else {
+        await onLogin({
+          email: cleanedEmail,
+          password,
+        });
+      }
+    } catch (err) {
+      setLocalError(err instanceof Error ? err.message : 'عملیات با خطا مواجه شد.');
     } finally {
-      setSigningIn(false);
+      setSubmitting(false);
     }
   };
 
-  const handleCopyCallback = async () => {
-    if (!authConfig?.callbackUrl) return;
+  const handleSaveSyncServer = async () => {
+    setSyncMessage(null);
+    const cleaned = syncUrlInput.trim().replace(/\/+$/, '');
+    if (!cleaned) {
+      onChangeSyncServer?.('');
+      setSyncMessage({ tone: 'ok', text: 'حالت مستقل روی گوشی فعال شد.' });
+      return;
+    }
+    setTestingSync(true);
     try {
-      await navigator.clipboard.writeText(authConfig.callbackUrl);
-      setCopiedUrl(true);
-      window.setTimeout(() => setCopiedUrl(false), 2000);
-    } catch {
-      // Ignore clipboard error
+      await testSyncServerUrl(cleaned);
+      onChangeSyncServer?.(cleaned);
+      setSyncMessage({ tone: 'ok', text: 'اتصال به سرور همگام‌سازی برقرار شد.' });
+    } catch (err) {
+      setSyncMessage({
+        tone: 'err',
+        text: err instanceof Error ? err.message : 'امکان اتصال به این نشانی وجود ندارد.',
+      });
+    } finally {
+      setTestingSync(false);
     }
   };
+
+  const displayedError = localError || errorMessage;
 
   return (
     <div className="min-h-screen bg-[#F8FAFC] flex flex-col" dir="rtl">
@@ -70,152 +138,268 @@ export const LoginView: React.FC<LoginViewProps> = ({
           </span>
         </div>
 
-        <PWAInstallButton />
+        {!isAndroidApk && <PWAInstallButton />}
       </header>
 
-      <main className="flex-1 flex items-center justify-center px-5 py-6 lg:py-10">
-        <div className="w-full max-w-6xl grid grid-cols-1 lg:grid-cols-12 gap-8 items-stretch">
-          {/* Right column (RTL first): Login & Value Prop */}
-          <div className="lg:col-span-6 flex flex-col justify-center bg-white rounded-3xl border border-slate-200 p-6 sm:p-10">
-            <p className="text-xs font-semibold text-[#0D9488] tracking-normal">
+      <main className="flex-1 flex items-center justify-center px-4 sm:px-5 py-4 lg:py-8">
+        <div className="w-full max-w-6xl grid grid-cols-1 lg:grid-cols-12 gap-6 lg:gap-8 items-stretch">
+          {/* Right column (RTL first): Email & Password Auth Card */}
+          <div className="lg:col-span-6 flex flex-col justify-center bg-white rounded-3xl border border-slate-200 p-6 sm:p-9">
+            <p className="text-xs font-semibold text-[#0D9488]">
               مدیریت هماهنگ جلسات · کارها · رویدادها
             </p>
             <h1
-              className="mt-3 text-2xl sm:text-4xl font-extrabold text-[#0F172A] leading-tight"
+              className="mt-2.5 text-2xl sm:text-3xl font-extrabold text-[#0F172A] leading-tight"
               style={{ textWrap: 'balance' }}
             >
               هماهنگی بی‌وقفه بین همکاران و افراد در تقویم شمسی
             </h1>
-            <p className="mt-4 text-sm sm:text-base text-slate-600 leading-relaxed">
-              با حساب جیمیل خود وارد شوید، گروه کاری یا شخصی بسازید و همکاران، تیم یا اطرافیان خود را با آدرس جیمیل دعوت کنید. هر جلسه، رویداد یا کاری که ثبت شود، در همان لحظه با اعلان زنده روی گوشی دیگر اعضا ظاهر می‌شود.
+            <p className="mt-2.5 text-xs sm:text-sm text-slate-600 leading-relaxed">
+              با ایمیل و رمز عبور وارد شوید، گروه بسازید و سایر افراد را با ایمیل دعوت کنید. دعوت‌نامه‌ها پس از پذیرش فرد مقابل به گروه متصل می‌شوند.
             </p>
 
-            <div className="mt-7 space-y-3.5">
-              <div className="flex items-start gap-3">
-                <div className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[#1E3A5F]/8 text-[#1E3A5F]">
-                  <CalendarDays className="h-4 w-4" />
-                </div>
-                <div>
-                  <h3 className="text-sm font-bold text-[#0F172A]">
-                    تقویم کامل شمسی و ساعات آزاد مشترک
-                  </h3>
-                  <p className="text-xs text-slate-500 mt-0.5 leading-relaxed">
-                    مشاهده بازه‌های آزاد گروه و تعیین وقت جلسه یا رویداد بدون تداخل زمانی.
-                  </p>
-                </div>
-              </div>
-
-              <div className="flex items-start gap-3">
-                <div className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[#0D9488]/10 text-[#0F766E]">
-                  <BellRing className="h-4 w-4" />
-                </div>
-                <div>
-                  <h3 className="text-sm font-bold text-[#0F172A]">
-                    اعلان زنده روی گوشی و یادآور پیش از شروع
-                  </h3>
-                  <p className="text-xs text-slate-500 mt-0.5 leading-relaxed">
-                    ثبت مستقیم برنامه بین همکاران (یا با تایید سرپرست در صورت فعال‌سازی) همراه با ارسال آنی اعلان.
-                  </p>
-                </div>
-              </div>
-
-              <div className="flex items-start gap-3">
-                <div className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-slate-100 text-slate-700">
-                  <Users className="h-4 w-4" />
-                </div>
-                <div>
-                  <h3 className="text-sm font-bold text-[#0F172A]">
-                    اتصال مستقیم افراد با جیمیل (بدون وابستگی به Firebase)
-                  </h3>
-                  <p className="text-xs text-slate-500 mt-0.5 leading-relaxed">
-                    ورود مستقیم با Google OAuth از طریق آدرس اپلیکیشن و همگام‌سازی لحظه‌ای روی سرور اختصاصی.
-                  </p>
-                </div>
-              </div>
+            {/* Mode Switcher: Login / Register */}
+            <div className="mt-6 grid grid-cols-2 gap-1.5 rounded-2xl bg-slate-100 p-1">
+              <button
+                type="button"
+                onClick={() => {
+                  setMode('login');
+                  setLocalError(null);
+                }}
+                className={`min-h-[44px] rounded-xl text-xs sm:text-sm font-bold transition-all cursor-pointer ${
+                  mode === 'login'
+                    ? 'bg-white text-[#1E3A5F] shadow-xs'
+                    : 'text-slate-500 hover:text-slate-700'
+                }`}
+              >
+                ورود به حساب
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setMode('register');
+                  setLocalError(null);
+                }}
+                className={`min-h-[44px] rounded-xl text-xs sm:text-sm font-bold transition-all cursor-pointer ${
+                  mode === 'register'
+                    ? 'bg-white text-[#1E3A5F] shadow-xs'
+                    : 'text-slate-500 hover:text-slate-700'
+                }`}
+              >
+                ثبت‌نام جدید
+              </button>
             </div>
 
-            {errorMessage && (
-              <div className="mt-5 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-xs font-medium text-red-700 leading-relaxed">
-                {errorMessage}
-              </div>
-            )}
-
-            {authConfig && !authConfig.googleConfigured && (
-              <div className="mt-5 rounded-2xl border border-amber-200 bg-amber-50/80 p-4 text-xs text-amber-900 space-y-2">
-                <div className="flex items-center gap-1.5 font-bold">
-                  <Info className="h-4 w-4 text-amber-600 shrink-0" />
-                  <span>راهنمای اتصال مستقیم به Google OAuth</span>
-                </div>
-                <p className="leading-relaxed text-amber-800">
-                  برای فعال‌سازی دکمه ورود با گوگل، نشانی بازگشت زیر را در Google Cloud Console ثبت کنید و مقادیر{' '}
-                  <code className="font-mono font-bold">GOOGLE_CLIENT_ID</code> و{' '}
-                  <code className="font-mono font-bold">GOOGLE_CLIENT_SECRET</code> را در تنظیمات Secrets اضافه کنید:
-                </p>
-                <div className="flex items-center gap-2 bg-white border border-amber-200 rounded-xl px-3 py-2">
-                  <code
-                    className="flex-1 text-[11px] font-mono text-slate-700 truncate text-left"
-                    dir="ltr"
+            <form onSubmit={handleSubmit} className="mt-5 space-y-4" noValidate>
+              {mode === 'register' && (
+                <div>
+                  <label
+                    htmlFor="auth-display-name"
+                    className="block text-xs font-bold text-slate-700 mb-1.5"
                   >
-                    {authConfig.callbackUrl}
-                  </code>
+                    نام و نام خانوادگی
+                  </label>
+                  <div className="relative">
+                    <UserIcon className="h-4 w-4 text-slate-400 absolute right-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <input
+                      id="auth-display-name"
+                      type="text"
+                      required
+                      maxLength={100}
+                      autoComplete="name"
+                      value={displayName}
+                      onChange={(e) => setDisplayName(e.target.value)}
+                      placeholder="مثلاً: سارا محمدی"
+                      className="w-full min-h-[48px] rounded-xl border border-slate-200 bg-[#F8FAFC] pr-10 pl-4 text-sm text-[#0F172A] focus:border-[#0D9488] focus:bg-white focus:outline-none transition-colors"
+                    />
+                  </div>
+                </div>
+              )}
+
+              <div>
+                <label
+                  htmlFor="auth-email"
+                  className="block text-xs font-bold text-slate-700 mb-1.5"
+                >
+                  آدرس ایمیل
+                </label>
+                <div className="relative">
+                  <Mail className="h-4 w-4 text-slate-400 absolute right-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    id="auth-email"
+                    type="email"
+                    required
+                    dir="ltr"
+                    autoComplete="email"
+                    value={email}
+                    onChange={(e) => setEmail(e.target.value)}
+                    placeholder="name@example.com"
+                    className="w-full min-h-[48px] rounded-xl border border-slate-200 bg-[#F8FAFC] pr-10 pl-4 text-sm text-left text-[#0F172A] focus:border-[#0D9488] focus:bg-white focus:outline-none transition-colors"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label
+                  htmlFor="auth-password"
+                  className="block text-xs font-bold text-slate-700 mb-1.5"
+                >
+                  رمز عبور
+                </label>
+                <div className="relative">
+                  <Lock className="h-4 w-4 text-slate-400 absolute right-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    id="auth-password"
+                    type={showPassword ? 'text' : 'password'}
+                    required
+                    dir="ltr"
+                    minLength={6}
+                    maxLength={128}
+                    autoComplete={mode === 'register' ? 'new-password' : 'current-password'}
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    placeholder="حداقل ۶ کاراکتر"
+                    className="w-full min-h-[48px] rounded-xl border border-slate-200 bg-[#F8FAFC] pr-10 pl-12 text-sm text-left text-[#0F172A] focus:border-[#0D9488] focus:bg-white focus:outline-none transition-colors"
+                  />
                   <button
                     type="button"
-                    onClick={handleCopyCallback}
-                    className="min-h-[32px] px-2.5 rounded-lg bg-amber-100 hover:bg-amber-200 text-amber-900 text-[11px] font-bold inline-flex items-center gap-1 shrink-0 cursor-pointer"
+                    onClick={() => setShowPassword((prev) => !prev)}
+                    aria-label={showPassword ? 'مخفی کردن رمز عبور' : 'نمایش رمز عبور'}
+                    className="absolute left-1.5 top-1/2 -translate-y-1/2 min-h-[40px] min-w-[40px] flex items-center justify-center rounded-lg text-slate-400 hover:text-slate-600 cursor-pointer"
                   >
-                    {copiedUrl ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
-                    <span>{copiedUrl ? 'کپی شد' : 'کپی'}</span>
+                    {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
                   </button>
                 </div>
               </div>
-            )}
 
-            <div className="mt-7">
+              {displayedError && (
+                <div className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-xs font-medium text-red-700 leading-relaxed">
+                  {displayedError}
+                </div>
+              )}
+
               <button
-                type="button"
-                onClick={handleLogin}
-                disabled={signingIn}
-                className="w-full min-h-[52px] rounded-2xl bg-[#1E3A5F] hover:bg-[#162C49] active:scale-[0.99] text-white font-bold text-sm sm:text-base flex items-center justify-center gap-3 transition-all shadow-sm disabled:opacity-60 cursor-pointer"
+                type="submit"
+                disabled={submitting}
+                className="w-full min-h-[50px] rounded-2xl bg-[#1E3A5F] hover:bg-[#162C49] active:scale-[0.99] text-white font-bold text-sm sm:text-base flex items-center justify-center gap-2 transition-all shadow-xs disabled:opacity-60 cursor-pointer"
               >
-                {signingIn ? (
+                {submitting ? (
                   <>
                     <Loader2 className="h-5 w-5 animate-spin" />
-                    <span>در حال اتصال به حساب گوگل...</span>
+                    <span>{mode === 'register' ? 'در حال ساخت حساب...' : 'در حال ورود...'}</span>
                   </>
                 ) : (
-                  <>
-                    <svg className="h-5 w-5 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
-                      <path
-                        fill="#FFFFFF"
-                        d="M21.35 11.1h-9.18v2.73h5.51c-.24 1.27-.96 2.34-2.04 3.06v2.54h3.3c1.93-1.78 3.04-4.4 3.04-7.5 0-.28-.03-.56-.07-.83z"
-                      />
-                      <path
-                        fill="#E2E8F0"
-                        d="M12.17 22c2.76 0 5.08-.91 6.77-2.47l-3.3-2.54c-.91.61-2.08.98-3.47.98-2.67 0-4.93-1.8-5.74-4.22H3.03v2.62C4.71 19.72 8.17 22 12.17 22z"
-                      />
-                      <path
-                        fill="#CBD5E1"
-                        d="M6.43 13.75a6.03 6.03 0 0 1 0-3.5V7.63H3.03a10 10 0 0 0 0 8.74l3.4-2.62z"
-                      />
-                      <path
-                        fill="#14B8A6"
-                        d="M12.17 6.03c1.5 0 2.85.52 3.91 1.53l2.93-2.93C17.24 2.99 14.92 2 12.17 2 8.17 2 4.71 4.28 3.03 7.63l3.4 2.62c.81-2.42 3.07-4.22 5.74-4.22z"
-                      />
-                    </svg>
-                    <span>ورود با حساب گوگل (جیمیل)</span>
-                  </>
+                  <span>{mode === 'register' ? 'ثبت‌نام و ورود به هم‌زمان' : 'ورود با ایمیل'}</span>
                 )}
               </button>
 
-              <p className="mt-3 flex items-center justify-center gap-1.5 text-xs text-slate-500">
+              <p className="flex items-center justify-center gap-1.5 text-xs text-slate-500 pt-1">
                 <ShieldCheck className="h-3.5 w-3.5 text-[#0D9488]" />
-                <span>اتصال مستقیم Google OAuth 2.0 بدون Firebase</span>
+                <span>ذخیره امن نشست برای ماندگاری ورود پس از بستن برنامه</span>
               </p>
+            </form>
+
+            {/* Optional Remote Sync Server setting (visible only on bundled Android APK) */}
+            {isAndroidApk && onChangeSyncServer && (
+              <div className="mt-5 pt-4 border-t border-slate-100">
+                <button
+                  type="button"
+                  onClick={() => setShowSyncSettings((prev) => !prev)}
+                  className="w-full min-h-[40px] flex items-center justify-between text-xs font-semibold text-slate-500 hover:text-[#1E3A5F] cursor-pointer"
+                >
+                  <span className="inline-flex items-center gap-1.5">
+                    <Server className="h-3.5 w-3.5 text-[#0D9488]" />
+                    <span>
+                      {getCustomSyncServerUrl()
+                        ? 'متصل به سرور همگام‌سازی'
+                        : 'حالت مستقل روی گوشی (تنظیم سرور اختیاری)'}
+                    </span>
+                  </span>
+                  {showSyncSettings ? (
+                    <ChevronUp className="h-4 w-4" />
+                  ) : (
+                    <ChevronDown className="h-4 w-4" />
+                  )}
+                </button>
+
+                {showSyncSettings && (
+                  <div className="mt-3 space-y-2.5 rounded-2xl bg-[#F8FAFC] border border-slate-200 p-3.5">
+                    <p className="text-[11px] text-slate-600 leading-relaxed">
+                      به‌صورت پیش‌فرض اپلیکیشن بدون نیاز به سرور خارجی روی گوشی اجرا می‌شود. اگر می‌خواهید دو گوشی جداگانه زنده همگام شوند، نشانی سرور مشترک را وارد کنید:
+                    </p>
+                    <input
+                      type="url"
+                      dir="ltr"
+                      value={syncUrlInput}
+                      onChange={(e) => setSyncUrlInput(e.target.value)}
+                      placeholder="https://your-server-url"
+                      className="w-full min-h-[42px] rounded-xl border border-slate-200 bg-white px-3 text-xs text-left text-[#0F172A] focus:border-[#0D9488] focus:outline-none"
+                    />
+                    {syncMessage && (
+                      <p
+                        className={`text-[11px] font-medium ${
+                          syncMessage.tone === 'ok' ? 'text-emerald-700' : 'text-red-600'
+                        }`}
+                      >
+                        {syncMessage.text}
+                      </p>
+                    )}
+                    <button
+                      type="button"
+                      disabled={testingSync}
+                      onClick={handleSaveSyncServer}
+                      className="w-full min-h-[40px] rounded-xl bg-[#0D9488] hover:bg-[#0F766E] text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 disabled:opacity-60 cursor-pointer"
+                    >
+                      {testingSync ? (
+                        <Loader2 className="h-4 w-4 animate-spin" />
+                      ) : (
+                        <Check className="h-4 w-4" />
+                      )}
+                      <span>
+                        {syncUrlInput.trim() ? 'تست و اتصال به سرور' : 'بازگشت به حالت مستقل'}
+                      </span>
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Concise Feature Highlights */}
+            <div className="mt-6 pt-5 border-t border-slate-100 grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div className="flex items-start gap-2.5">
+                <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[#1E3A5F]/8 text-[#1E3A5F]">
+                  <CalendarDays className="h-4 w-4" />
+                </div>
+                <div>
+                  <h3 className="text-xs font-bold text-[#0F172A]">تقویم کامل شمسی</h3>
+                  <p className="text-[11px] text-slate-500 mt-0.5">ساعات آزاد و بدون تداخل</p>
+                </div>
+              </div>
+
+              <div className="flex items-start gap-2.5">
+                <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[#0D9488]/10 text-[#0F766E]">
+                  <Users className="h-4 w-4" />
+                </div>
+                <div>
+                  <h3 className="text-xs font-bold text-[#0F172A]">دعوت با ایمیل</h3>
+                  <p className="text-[11px] text-slate-500 mt-0.5">با تایید پذیرش عضو جدید</p>
+                </div>
+              </div>
+
+              <div className="flex items-start gap-2.5">
+                <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-slate-100 text-slate-700">
+                  <BellRing className="h-4 w-4" />
+                </div>
+                <div>
+                  <h3 className="text-xs font-bold text-[#0F172A]">یادآور و اعلان</h3>
+                  <p className="text-[11px] text-slate-500 mt-0.5">هشدار پیش از شروع جلسه</p>
+                </div>
+              </div>
             </div>
           </div>
 
           {/* Left column (RTL second): Architectural Hero Visual */}
-          <div className="lg:col-span-6 relative rounded-3xl overflow-hidden border border-slate-200 min-h-[280px] lg:min-h-full bg-[#1E3A5F]">
+          <div className="lg:col-span-6 relative rounded-3xl overflow-hidden border border-slate-200 min-h-[240px] lg:min-h-full bg-[#1E3A5F]">
             {heroLoaded ? (
               <img
                 src="/src/assets/images/hamzaman_login_hero_1795937816079.jpg"
@@ -229,13 +413,13 @@ export const LoginView: React.FC<LoginViewProps> = ({
             )}
             <div className="absolute inset-0 bg-gradient-to-t from-[#0F172A]/85 via-[#0F172A]/30 to-transparent flex flex-col justify-end p-6 sm:p-8 text-white">
               <p className="text-xs font-medium text-teal-300">
-                تجربه بومی موبایل · قابل نصب روی اندروید
+                تجربه روان روی اندروید و وب · بدون نیاز به حساب گوگل
               </p>
               <h2 className="mt-2 text-xl sm:text-2xl font-bold leading-snug">
                 برنامه‌ریزی مشترک برای همکاران، تیم‌ها و افراد
               </h2>
               <p className="mt-2 text-xs sm:text-sm text-slate-200 leading-relaxed max-w-md">
-                همه جلسات، کارهای روزانه، ساعات آزاد و اعلان‌های لحظه‌ای را در یک تقویم شمسی یکپارچه همیشه در جیب خود داشته باشید.
+                همه جلسات، کارهای روزانه، ساعات آزاد و یادآورها را در یک تقویم شمسی یکپارچه همیشه در جیب خود داشته باشید.
               </p>
             </div>
           </div>

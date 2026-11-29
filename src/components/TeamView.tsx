@@ -6,6 +6,7 @@ import {
   Loader2,
   MailPlus,
   Plus,
+  Server,
   Settings,
   Shield,
   Trash2,
@@ -13,6 +14,11 @@ import {
   X,
 } from 'lucide-react';
 import type { Invitation, MemberRole, Workgroup, WorkgroupMember } from '../types';
+import {
+  getCustomSyncServerUrl,
+  isBundledAndroidApp,
+  testSyncServerUrl,
+} from '../services/apiService';
 import { toPersianDigits } from '../utils/jalali';
 
 interface TeamViewProps {
@@ -40,6 +46,7 @@ interface TeamViewProps {
   }) => Promise<void>;
   onUpdateNotificationPrefs: (reminderMins: number, enableBrowserNotif: boolean) => Promise<void>;
   onOpenCreateNewGroup: () => void;
+  onChangeSyncServer?: (url: string) => void;
 }
 
 export const TeamView: React.FC<TeamViewProps> = ({
@@ -61,9 +68,11 @@ export const TeamView: React.FC<TeamViewProps> = ({
   onUpdateGroupSettings,
   onUpdateNotificationPrefs,
   onOpenCreateNewGroup,
+  onChangeSyncServer,
 }) => {
   const isGroupAdmin = currentUserRole === 'admin' || group.ownerId === currentUserUid;
   const canInviteMembers = !group.requireApproval || isGroupAdmin;
+  const isAndroidApk = isBundledAndroidApp();
 
   const [inviteEmail, setInviteEmail] = useState('');
   const [inviteRole, setInviteRole] = useState<MemberRole>('member');
@@ -76,6 +85,10 @@ export const TeamView: React.FC<TeamViewProps> = ({
   const [workEnd, setWorkEnd] = useState(group.workEndHour);
   const [requireApproval, setRequireApproval] = useState(group.requireApproval);
   const [savingSettings, setSavingSettings] = useState(false);
+
+  const [syncUrl, setSyncUrl] = useState(() => getCustomSyncServerUrl());
+  const [savingSync, setSavingSync] = useState(false);
+  const [syncMsg, setSyncMsg] = useState<{ tone: 'ok' | 'err'; text: string } | null>(null);
 
   useEffect(() => {
     setGroupName(group.name);
@@ -94,7 +107,7 @@ export const TeamView: React.FC<TeamViewProps> = ({
     setInviteError(null);
     const cleaned = inviteEmail.trim().toLowerCase();
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleaned)) {
-      setInviteError('لطفاً یک آدرس جیمیل یا ایمیل معتبر وارد کنید.');
+      setInviteError('لطفاً یک آدرس ایمیل معتبر وارد کنید.');
       return;
     }
     if (members.some((m) => m.email.toLowerCase() === cleaned)) {
@@ -135,7 +148,7 @@ export const TeamView: React.FC<TeamViewProps> = ({
       {incomingInvites.length > 0 && (
         <section className="bg-white rounded-2xl border border-[#0D9488]/50 p-4 sm:p-5">
           <h3 className="text-sm font-bold text-[#0F766E]">
-            دعوت‌نامه‌های جدید برای جیمیل شما ({toPersianDigits(incomingInvites.length)})
+            دعوت‌نامه‌های جدید برای ایمیل شما ({toPersianDigits(incomingInvites.length)})
           </h3>
           <div className="mt-3 divide-y divide-slate-100">
             {incomingInvites.map((inv) => (
@@ -173,9 +186,9 @@ export const TeamView: React.FC<TeamViewProps> = ({
       )}
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
-        {/* Left/First Column: Invite by Gmail & Active Members */}
+        {/* Left/First Column: Invite by Email & Active Members */}
         <div className="lg:col-span-7 space-y-5">
-          {/* Invite by Gmail Card */}
+          {/* Invite by Email Card */}
           {canInviteMembers && (
             <section className="bg-white rounded-2xl border border-slate-200 p-5">
               <div className="flex items-center gap-2.5">
@@ -184,10 +197,10 @@ export const TeamView: React.FC<TeamViewProps> = ({
                 </div>
                 <div>
                   <h2 className="text-sm sm:text-base font-extrabold text-[#0F172A]">
-                    اتصال همکار یا فرد جدید با جیمیل
+                    افزودن همکار یا فرد جدید با ایمیل
                   </h2>
                   <p className="text-xs text-slate-500 mt-0.5">
-                    آدرس جیمیل همکار یا عضو جدید را وارد کنید تا بلافاصله پس از ورود به گروه متصل شود.
+                    ایمیل همکار یا فرد مورد نظر را وارد کنید تا دعوت‌نامه ارسال شود و پس از پذیرش به گروه بپیوندد.
                   </p>
                 </div>
               </div>
@@ -200,7 +213,7 @@ export const TeamView: React.FC<TeamViewProps> = ({
                     dir="ltr"
                     value={inviteEmail}
                     onChange={(e) => setInviteEmail(e.target.value)}
-                    placeholder="colleague@gmail.com"
+                    placeholder="colleague@example.com"
                     className={`${
                       isGroupAdmin ? 'sm:col-span-7' : 'sm:col-span-12'
                     } min-h-[46px] rounded-xl border border-slate-200 bg-[#F8FAFC] px-3.5 text-sm text-[#0F172A] focus:border-[#0D9488] focus:bg-white focus:outline-none text-left`}
@@ -231,7 +244,7 @@ export const TeamView: React.FC<TeamViewProps> = ({
                   ) : (
                     <MailPlus className="h-4 w-4" />
                   )}
-                  <span>ارسال دعوت‌نامه جیمیل</span>
+                  <span>ارسال دعوت‌نامه ایمیلی</span>
                 </button>
               </form>
 
@@ -251,7 +264,7 @@ export const TeamView: React.FC<TeamViewProps> = ({
                             {inv.inviteeEmail}
                           </p>
                           <p className="text-slate-500 mt-0.5">
-                            نقش: {inv.role === 'admin' ? 'سرپرست گروه' : 'همکار و عضو'} · در انتظار ورود با جیمیل
+                            نقش: {inv.role === 'admin' ? 'سرپرست گروه' : 'همکار و عضو'} · در انتظار تایید پذیرش
                           </p>
                         </div>
                         <button
@@ -529,6 +542,68 @@ export const TeamView: React.FC<TeamViewProps> = ({
                   {savingSettings ? 'در حال ذخیره...' : 'ذخیره تنظیمات گروه'}
                 </button>
               </form>
+            </section>
+          )}
+
+          {/* Optional Android APK Sync Server Card */}
+          {isAndroidApk && onChangeSyncServer && (
+            <section className="bg-white rounded-2xl border border-slate-200 p-5 space-y-3">
+              <div className="flex items-center gap-2 text-[#1E3A5F]">
+                <Server className="h-5 w-5 text-[#0D9488]" />
+                <h3 className="text-sm font-extrabold">حالت اجرا و همگام‌سازی بین گوشی‌ها</h3>
+              </div>
+              <p className="text-xs text-slate-500 leading-relaxed">
+                {getCustomSyncServerUrl()
+                  ? 'در حال همگام‌سازی زنده با سرور مشترک. برای بازگشت به حالت مستقل روی گوشی، کادر را خالی کرده و ذخیره کنید.'
+                  : 'برنامه اکنون در حالت مستقل روی گوشی (بدون نیاز به سرور خارجی) اجرا می‌شود. برای همگام‌سازی زنده بین دو گوشی مجزا، نشانی سرور مشترک را وارد کنید.'}
+              </p>
+              <input
+                type="url"
+                dir="ltr"
+                value={syncUrl}
+                onChange={(e) => setSyncUrl(e.target.value)}
+                placeholder="https://your-server-url"
+                className="w-full min-h-[42px] rounded-xl border border-slate-200 bg-[#F8FAFC] px-3 text-xs text-left text-[#0F172A] focus:border-[#0D9488] focus:bg-white focus:outline-none"
+              />
+              {syncMsg && (
+                <p
+                  className={`text-xs font-medium ${
+                    syncMsg.tone === 'ok' ? 'text-emerald-700' : 'text-red-600'
+                  }`}
+                >
+                  {syncMsg.text}
+                </p>
+              )}
+              <button
+                type="button"
+                disabled={savingSync}
+                onClick={async () => {
+                  setSyncMsg(null);
+                  const cleaned = syncUrl.trim().replace(/\/+$/, '');
+                  if (!cleaned) {
+                    onChangeSyncServer('');
+                    setSyncMsg({ tone: 'ok', text: 'حالت مستقل روی گوشی فعال شد.' });
+                    return;
+                  }
+                  setSavingSync(true);
+                  try {
+                    await testSyncServerUrl(cleaned);
+                    onChangeSyncServer(cleaned);
+                    setSyncMsg({ tone: 'ok', text: 'اتصال به سرور ذخیره شد.' });
+                  } catch (err) {
+                    setSyncMsg({
+                      tone: 'err',
+                      text: err instanceof Error ? err.message : 'اتصال به سرور برقرار نشد.',
+                    });
+                  } finally {
+                    setSavingSync(false);
+                  }
+                }}
+                className="w-full min-h-[42px] rounded-xl bg-[#1E3A5F] hover:bg-[#162C49] text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 disabled:opacity-60 cursor-pointer"
+              >
+                {savingSync && <Loader2 className="h-4 w-4 animate-spin" />}
+                <span>{syncUrl.trim() ? 'تست و اتصال به سرور' : 'تغییر به حالت مستقل'}</span>
+              </button>
             </section>
           )}
         </div>

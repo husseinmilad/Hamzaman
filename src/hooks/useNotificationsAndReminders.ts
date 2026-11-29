@@ -2,6 +2,32 @@ import { useEffect, useRef } from 'react';
 import type { AppNotification, ScheduleItem, ToastMessage } from '../types';
 import { formatMinutesToPersianTime, getTodayJalaliKey } from '../utils/jalali';
 
+function deliverNativeOrBrowserNotification(title: string, body: string, tag: string) {
+  if (typeof window === 'undefined') return;
+
+  // Native Android WebView bridge notification when running inside the APK
+  if (window.HamzamanAndroid?.showNotification) {
+    try {
+      window.HamzamanAndroid.showNotification(title, body);
+      return;
+    } catch {
+      // Fall through to Web Notification API
+    }
+  }
+
+  if ('Notification' in window && window.Notification.permission === 'granted') {
+    try {
+      new window.Notification(title, {
+        body,
+        icon: '/pwa-192x192.png',
+        tag,
+      });
+    } catch {
+      // Ignore environments blocking constructor notifications
+    }
+  }
+}
+
 export function useNotificationsAndReminders(params: {
   notifications: AppNotification[];
   items: ScheduleItem[];
@@ -49,21 +75,8 @@ export function useNotificationsAndReminders(params: {
         tone,
       });
 
-      if (
-        browserNotificationsEnabled &&
-        typeof window !== 'undefined' &&
-        'Notification' in window &&
-        window.Notification.permission === 'granted'
-      ) {
-        try {
-          new window.Notification(n.title, {
-            body: n.body,
-            icon: '/pwa-192x192.png',
-            tag: n.id,
-          });
-        } catch {
-          // Ignore environments blocking constructor notifications
-        }
+      if (browserNotificationsEnabled) {
+        deliverNativeOrBrowserNotification(n.title, n.body, n.id);
       }
     });
   }, [notifications, isLoaded, browserNotificationsEnabled, onPushToast]);
@@ -95,21 +108,8 @@ export function useNotificationsAndReminders(params: {
 
           onPushToast({ title, body, tone: 'warning' });
 
-          if (
-            browserNotificationsEnabled &&
-            typeof window !== 'undefined' &&
-            'Notification' in window &&
-            window.Notification.permission === 'granted'
-          ) {
-            try {
-              new window.Notification(title, {
-                body,
-                icon: '/pwa-192x192.png',
-                tag: reminderKey,
-              });
-            } catch {
-              // Ignore browser restriction
-            }
+          if (browserNotificationsEnabled) {
+            deliverNativeOrBrowserNotification(title, body, reminderKey);
           }
         }
       });
@@ -122,7 +122,11 @@ export function useNotificationsAndReminders(params: {
 }
 
 export async function requestBrowserNotificationPermission(): Promise<boolean> {
-  if (typeof window === 'undefined' || !('Notification' in window)) {
+  if (typeof window === 'undefined') return false;
+  if (window.HamzamanAndroid?.showNotification) {
+    return true;
+  }
+  if (!('Notification' in window)) {
     return false;
   }
   if (window.Notification.permission === 'granted') {

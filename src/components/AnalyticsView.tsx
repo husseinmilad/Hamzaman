@@ -166,7 +166,7 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
             {toPersianDigits(stats.totalItems)}
           </p>
           <p className="mt-1 text-[11px] text-slate-500 tabular-nums">
-            {toPersianDigits(members.length)} عضو متصل با جیمیل
+            {toPersianDigits(members.length)} عضو متصل در گروه
           </p>
         </div>
       </div>

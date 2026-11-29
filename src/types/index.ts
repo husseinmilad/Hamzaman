@@ -21,11 +21,7 @@ export type NotificationKind =
   | 'invite_accepted'
   | 'member_removed';
 
-export interface AuthConfig {
-  googleConfigured: boolean;
-  appUrl: string;
-  callbackUrl: string;
-}
+export type BackendMode = 'server' | 'local' | 'remote';
 
 export interface AuthUser {
   uid: string;

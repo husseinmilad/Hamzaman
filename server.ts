@@ -10,11 +10,10 @@ import { WebSocketServer, WebSocket } from 'ws';
 const PORT = Number(process.env.PORT) || 3000;
 const IS_PROD = process.env.NODE_ENV === 'production';
 
-// Ephemeral in-memory fallback if SESSION_SECRET is unset (never stored in .env.example)
-const SESSION_SECRET = process.env.SESSION_SECRET || crypto.randomBytes(32).toString('hex');
-
-const DEFAULT_APP_URL = 'https://ais-dev-naikfg53sia6sorqgnxwjz-702625055292.europe-west3.run.app';
+// Persistent cookie & session configuration
 const SESSION_COOKIE_NAME = 'hamzaman_session';
+const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 days persistent session
+const DEFAULT_APP_URL = 'https://ais-dev-naikfg53sia6sorqgnxwjz-702625055292.europe-west3.run.app';
 
 function getAppUrl(req?: Request): string {
   if (req) {
@@ -33,14 +32,12 @@ function getAppUrl(req?: Request): string {
         const proto = rawProto === 'https' ? 'https' : 'http';
         return `${proto}://${rawHost}`.replace(/\/+$/, '');
       }
+      const proto = rawProto === 'http' ? 'http' : 'https';
+      return `${proto}://${rawHost}`.replace(/\/+$/, '');
     }
   }
   const raw = (process.env.APP_URL || DEFAULT_APP_URL).trim();
   return raw.replace(/\/+$/, '');
-}
-
-function getGoogleCallbackUrl(req?: Request): string {
-  return `${getAppUrl(req)}/auth/google/callback`;
 }
 
 function parseCookies(cookieHeader: string | undefined): Record<string, string> {
@@ -62,7 +59,7 @@ function parseCookies(cookieHeader: string | undefined): Record<string, string> 
 
 function setSessionCookie(req: Request, res: Response, token: string) {
   const isHttps = getAppUrl(req).startsWith('https://');
-  const maxAge = 7 * 24 * 60 * 60;
+  const maxAge = Math.floor(SESSION_TTL_MS / 1000);
   const parts = [
     `${SESSION_COOKIE_NAME}=${encodeURIComponent(token)}`,
     'Path=/',
@@ -101,10 +98,20 @@ db.exec(`
     email TEXT UNIQUE NOT NULL,
     display_name TEXT NOT NULL,
     photo_url TEXT NOT NULL DEFAULT '',
+    password_hash TEXT NOT NULL DEFAULT '',
     reminder_default_minutes INTEGER NOT NULL DEFAULT 15,
     browser_notifications_enabled INTEGER NOT NULL DEFAULT 0,
     created_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS sessions (
+    id TEXT PRIMARY KEY,
+    user_uid TEXT NOT NULL,
+    token_hash TEXT UNIQUE NOT NULL,
+    created_at INTEGER NOT NULL,
+    expires_at INTEGER NOT NULL,
+    FOREIGN KEY (user_uid) REFERENCES users(uid) ON DELETE CASCADE
   );
 
   CREATE TABLE IF NOT EXISTS workgroups (
@@ -186,6 +193,8 @@ db.exec(`
     created_at INTEGER NOT NULL
   );
 
+  CREATE INDEX IF NOT EXISTS idx_sessions_token ON sessions(token_hash);
+  CREATE INDEX IF NOT EXISTS idx_sessions_uid ON sessions(user_uid);
   CREATE INDEX IF NOT EXISTS idx_members_uid ON workgroup_members(uid);
   CREATE INDEX IF NOT EXISTS idx_invites_email ON invitations(invitee_email);
   CREATE INDEX IF NOT EXISTS idx_invites_sender ON invitations(sender_uid);
@@ -193,7 +202,13 @@ db.exec(`
   CREATE INDEX IF NOT EXISTS idx_notifs_recipient ON notifications(recipient_uid);
 `);
 
-// --- Helpers & Security Utilities ---
+// Safe migration for existing SQLite databases created before password_hash existed
+const userColumns = db.prepare('PRAGMA table_info(users)').all() as Array<{ name: string }>;
+if (!userColumns.some((col) => col.name === 'password_hash')) {
+  db.exec("ALTER TABLE users ADD COLUMN password_hash TEXT NOT NULL DEFAULT ''");
+}
+
+// --- Security & Password Utilities ---
 function generateId(prefix: string): string {
   return `${prefix}_${Date.now()}_${crypto.randomBytes(5).toString('hex')}`;
 }
@@ -201,19 +216,6 @@ function generateId(prefix: string): string {
 function clampString(val: unknown, max: number): string {
   if (typeof val !== 'string') return '';
   return val.trim().slice(0, max);
-}
-
-function sanitizePhotoUrl(val: unknown): string {
-  if (typeof val !== 'string') return '';
-  const trimmed = val.trim().slice(0, 500);
-  if (!trimmed) return '';
-  try {
-    const parsed = new URL(trimmed);
-    if (parsed.protocol === 'https:') return trimmed;
-  } catch {
-    return '';
-  }
-  return '';
 }
 
 function isValidEmail(email: string): boolean {
@@ -228,63 +230,83 @@ function isValidGregorianDate(d: string): boolean {
   return /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(d);
 }
 
-interface SessionPayload {
-  uid: string;
-  email: string;
-  exp: number;
+function hashPassword(password: string): string {
+  const salt = crypto.randomBytes(16).toString('hex');
+  const derived = crypto.scryptSync(password, salt, 64).toString('hex');
+  return `scrypt$${salt}$${derived}`;
 }
 
-function signSessionToken(uid: string, email: string): string {
-  const payload: SessionPayload = {
-    uid,
-    email: email.toLowerCase(),
-    exp: Date.now() + 7 * 24 * 60 * 60 * 1000,
-  };
-  const encoded = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
-  const sig = crypto.createHmac('sha256', SESSION_SECRET).update(encoded).digest('base64url');
-  return `${encoded}.${sig}`;
-}
-
-function verifySessionToken(token: string): SessionPayload | null {
-  if (!token || typeof token !== 'string') return null;
-  const parts = token.split('.');
-  if (parts.length !== 2) return null;
-  const [encoded, sig] = parts;
-  const expectedSig = crypto.createHmac('sha256', SESSION_SECRET).update(encoded).digest('base64url');
-  const sigBuf = Buffer.from(sig);
-  const expBuf = Buffer.from(expectedSig);
-  if (sigBuf.length !== expBuf.length || !crypto.timingSafeEqual(sigBuf, expBuf)) {
-    return null;
-  }
+function verifyPassword(password: string, storedHash: string): boolean {
+  if (!storedHash || !storedHash.startsWith('scrypt$')) return false;
+  const parts = storedHash.split('$');
+  if (parts.length !== 3) return false;
+  const [, salt, hexHash] = parts;
+  if (!salt || !hexHash) return false;
   try {
-    const parsed = JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8')) as SessionPayload;
-    if (!parsed.uid || !parsed.email || typeof parsed.exp !== 'number' || parsed.exp < Date.now()) {
-      return null;
-    }
-    return parsed;
+    const derived = crypto.scryptSync(password, salt, 64);
+    const expected = Buffer.from(hexHash, 'hex');
+    if (derived.length !== expected.length) return false;
+    return crypto.timingSafeEqual(derived, expected);
   } catch {
-    return null;
+    return false;
   }
 }
 
-// Short-lived OAuth CSRF state store
-const oauthStates = new Map<string, number>();
+function hashSessionToken(rawToken: string): string {
+  return crypto.createHash('sha256').update(rawToken).digest('hex');
+}
 
-function createOAuthState(): string {
+function createPersistentSession(userUid: string): string {
   const now = Date.now();
-  for (const [key, expiresAt] of oauthStates.entries()) {
-    if (expiresAt < now) oauthStates.delete(key);
-  }
-  const state = crypto.randomBytes(24).toString('base64url');
-  oauthStates.set(state, now + 10 * 60 * 1000);
-  return state;
+  // Prune expired sessions opportunistically
+  db.prepare('DELETE FROM sessions WHERE expires_at < ?').run(now);
+  const rawToken = crypto.randomBytes(32).toString('base64url');
+  const tokenHash = hashSessionToken(rawToken);
+  const id = generateId('ses');
+  db.prepare(
+    'INSERT INTO sessions (id, user_uid, token_hash, created_at, expires_at) VALUES (?, ?, ?, ?, ?)'
+  ).run(id, userUid, tokenHash, now, now + SESSION_TTL_MS);
+  return rawToken;
 }
 
-function consumeOAuthState(state: string): boolean {
-  const expiresAt = oauthStates.get(state);
-  if (!expiresAt) return false;
-  oauthStates.delete(state);
-  return expiresAt >= Date.now();
+function lookupSessionUser(rawToken: string | undefined): DbUserRow | null {
+  if (!rawToken || typeof rawToken !== 'string' || rawToken.length < 16) return null;
+  const tokenHash = hashSessionToken(rawToken);
+  const row = db
+    .prepare(`
+      SELECT u.*
+      FROM sessions s
+      INNER JOIN users u ON u.uid = s.user_uid
+      WHERE s.token_hash = ? AND s.expires_at > ?
+    `)
+    .get(tokenHash, Date.now()) as DbUserRow | undefined;
+  return row ?? null;
+}
+
+function revokeSessionToken(rawToken: string | undefined) {
+  if (!rawToken) return;
+  const tokenHash = hashSessionToken(rawToken);
+  db.prepare('DELETE FROM sessions WHERE token_hash = ?').run(tokenHash);
+}
+
+// Sliding-window in-memory rate limiter for auth endpoints
+const authRateMap = new Map<string, number[]>();
+const AUTH_RATE_WINDOW_MS = 10 * 60 * 1000;
+const AUTH_RATE_MAX_ATTEMPTS = 25;
+
+function checkAuthRateLimit(req: Request, res: Response, next: NextFunction) {
+  const ip = req.ip || req.socket.remoteAddress || 'unknown';
+  const now = Date.now();
+  const timestamps = (authRateMap.get(ip) || []).filter((t) => now - t < AUTH_RATE_WINDOW_MS);
+  if (timestamps.length >= AUTH_RATE_MAX_ATTEMPTS) {
+    res.status(429).json({
+      error: 'تعداد تلاش‌های ورود بیش از حد مجاز است. لطفاً چند دقیقه دیگر دوباره تلاش کنید.',
+    });
+    return;
+  }
+  timestamps.push(now);
+  authRateMap.set(ip, timestamps);
+  next();
 }
 
 // --- Row Mappers ---
@@ -293,6 +315,7 @@ interface DbUserRow {
   email: string;
   display_name: string;
   photo_url: string;
+  password_hash: string;
   reminder_default_minutes: number;
   browser_notifications_enabled: number;
   created_at: number;
@@ -589,30 +612,64 @@ const app = express();
 app.set('trust proxy', 1);
 app.use(express.json({ limit: '100kb' }));
 
+// CORS support for optional standalone Android APK remote sync
+app.use('/api', (req, res, next) => {
+  const origin = req.headers.origin;
+  if (origin === 'https://appassets.androidplatform.net') {
+    res.setHeader('Access-Control-Allow-Origin', origin);
+    res.setHeader('Vary', 'Origin');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Requested-With');
+    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PATCH, DELETE, OPTIONS');
+    if (req.method === 'OPTIONS') {
+      res.status(204).end();
+      return;
+    }
+  }
+  next();
+});
+
 interface AuthedRequest extends Request {
   authUser?: DbUserRow;
+  authToken?: string;
+}
+
+function extractRequestToken(req: Request): { token: string | null; viaCookie: boolean } {
+  const header = req.headers.authorization || '';
+  const match = header.match(/^Bearer\s+(.+)$/i);
+  if (match && match[1]) {
+    return { token: match[1].trim(), viaCookie: false };
+  }
+  const cookies = parseCookies(req.headers.cookie);
+  const cookieToken = cookies[SESSION_COOKIE_NAME];
+  if (cookieToken) {
+    return { token: cookieToken, viaCookie: true };
+  }
+  return { token: null, viaCookie: false };
 }
 
 function requireAuth(req: AuthedRequest, res: Response, next: NextFunction) {
-  const header = req.headers.authorization || '';
-  const match = header.match(/^Bearer\s+(.+)$/i);
-  if (!match) {
+  const { token, viaCookie } = extractRequestToken(req);
+  if (!token) {
     res.status(401).json({ error: 'احراز هویت انجام نشده است.' });
     return;
   }
-  const payload = verifySessionToken(match[1]);
-  if (!payload) {
+
+  // CSRF check on cookie-only mutating requests
+  if (viaCookie && req.method !== 'GET' && req.method !== 'HEAD' && req.method !== 'OPTIONS') {
+    const requestedWith = req.headers['x-requested-with'];
+    if (requestedWith !== 'HamzamanApp') {
+      res.status(403).json({ error: 'درخواست نامعتبر است.' });
+      return;
+    }
+  }
+
+  const userRow = lookupSessionUser(token);
+  if (!userRow) {
     res.status(401).json({ error: 'نشست شما منقضی شده است. لطفاً دوباره وارد شوید.' });
     return;
   }
-  const userRow = db
-    .prepare('SELECT * FROM users WHERE uid = ?')
-    .get(payload.uid) as DbUserRow | undefined;
-  if (!userRow) {
-    res.status(401).json({ error: 'حساب کاربری یافت نشد.' });
-    return;
-  }
   req.authUser = userRow;
+  req.authToken = token;
   next();
 }
 
@@ -628,255 +685,103 @@ function getWorkgroupRow(groupId: string): DbGroupRow | undefined {
     .get(groupId) as DbGroupRow | undefined;
 }
 
-// --- Auth & Google OAuth 2.0 Routes ---
-app.get('/api/auth/config', (req, res) => {
-  const googleConfigured = Boolean(
-    process.env.GOOGLE_CLIENT_ID?.trim() && process.env.GOOGLE_CLIENT_SECRET?.trim()
-  );
-  res.json({
-    googleConfigured,
-    appUrl: getAppUrl(req),
-    callbackUrl: getGoogleCallbackUrl(req),
-  });
+// --- Email & Password Authentication Routes ---
+app.get('/api/health', (_req, res) => {
+  res.json({ ok: true, app: 'hamzaman' });
 });
 
-// Restores session on Android APK (TWA) / standalone PWA via HttpOnly cookie
-app.get('/api/auth/session', (req, res) => {
-  const cookies = parseCookies(req.headers.cookie);
-  const rawToken = cookies[SESSION_COOKIE_NAME];
-  if (!rawToken) {
-    res.json({ token: null, user: null });
+app.post('/api/auth/register', checkAuthRateLimit, (req, res) => {
+  const displayName = clampString(req.body?.displayName, 100);
+  const email = clampString(req.body?.email, 254).toLowerCase();
+  const password = typeof req.body?.password === 'string' ? req.body.password : '';
+
+  if (displayName.length < 2) {
+    res.status(400).json({ error: 'لطفاً نام و نام خانوادگی خود را وارد کنید (حداقل ۲ حرف).' });
     return;
   }
-  const payload = verifySessionToken(rawToken);
-  if (!payload) {
-    clearSessionCookie(req, res);
-    res.json({ token: null, user: null });
+  if (!isValidEmail(email)) {
+    res.status(400).json({ error: 'لطفاً یک آدرس ایمیل معتبر وارد کنید.' });
     return;
   }
+  if (password.length < 6 || password.length > 128) {
+    res.status(400).json({ error: 'رمز عبور باید بین ۶ تا ۱۲۸ کاراکتر باشد.' });
+    return;
+  }
+
+  const existing = db
+    .prepare('SELECT uid FROM users WHERE LOWER(email) = ?')
+    .get(email) as { uid: string } | undefined;
+  if (existing) {
+    res.status(409).json({
+      error: 'این ایمیل قبلاً ثبت‌نام شده است. لطفاً از بخش ورود استفاده کنید.',
+    });
+    return;
+  }
+
+  const uid = generateId('usr');
+  const now = Date.now();
+  const passwordHash = hashPassword(password);
+
+  db.prepare(`
+    INSERT INTO users (
+      uid, email, display_name, photo_url, password_hash,
+      reminder_default_minutes, browser_notifications_enabled, created_at, updated_at
+    ) VALUES (?, ?, ?, '', ?, 15, 0, ?, ?)
+  `).run(uid, email, displayName, passwordHash, now, now);
+
+  const freshUser = db.prepare('SELECT * FROM users WHERE uid = ?').get(uid) as DbUserRow;
+  const token = createPersistentSession(uid);
+  setSessionCookie(req, res, token);
+
+  res.status(201).json({ token, user: mapUser(freshUser) });
+});
+
+app.post('/api/auth/login', checkAuthRateLimit, (req, res) => {
+  const email = clampString(req.body?.email, 254).toLowerCase();
+  const password = typeof req.body?.password === 'string' ? req.body.password : '';
+
+  if (!isValidEmail(email) || !password) {
+    res.status(400).json({ error: 'لطفاً ایمیل و رمز عبور خود را وارد کنید.' });
+    return;
+  }
+
   const userRow = db
-    .prepare('SELECT * FROM users WHERE uid = ?')
-    .get(payload.uid) as DbUserRow | undefined;
+    .prepare('SELECT * FROM users WHERE LOWER(email) = ?')
+    .get(email) as DbUserRow | undefined;
+
+  if (!userRow || !userRow.password_hash || !verifyPassword(password, userRow.password_hash)) {
+    res.status(401).json({ error: 'ایمیل یا رمز عبور اشتباه است.' });
+    return;
+  }
+
+  const token = createPersistentSession(userRow.uid);
+  setSessionCookie(req, res, token);
+
+  res.json({ token, user: mapUser(userRow) });
+});
+
+// Restores persistent server-side session across reloads / app restarts
+app.get('/api/auth/session', (req, res) => {
+  const { token } = extractRequestToken(req);
+  if (!token) {
+    res.json({ token: null, user: null });
+    return;
+  }
+  const userRow = lookupSessionUser(token);
   if (!userRow) {
     clearSessionCookie(req, res);
     res.json({ token: null, user: null });
     return;
   }
-  res.json({ token: rawToken, user: mapUser(userRow) });
+  res.json({ token, user: mapUser(userRow) });
 });
 
 app.post('/api/auth/logout', (req, res) => {
+  const { token } = extractRequestToken(req);
+  revokeSessionToken(token || undefined);
   clearSessionCookie(req, res);
   res.json({ ok: true });
 });
-
-app.get('/api/auth/google/url', (req, res) => {
-  const clientId = process.env.GOOGLE_CLIENT_ID?.trim();
-  const clientSecret = process.env.GOOGLE_CLIENT_SECRET?.trim();
-  const callbackUrl = getGoogleCallbackUrl(req);
-  if (!clientId || !clientSecret) {
-    res.status(503).json({
-      error:
-        'تنظیمات Google OAuth (GOOGLE_CLIENT_ID و GOOGLE_CLIENT_SECRET) هنوز در متغیرهای محیطی ثبت نشده است.',
-      callbackUrl,
-    });
-    return;
-  }
-
-  const state = createOAuthState();
-  const params = new URLSearchParams({
-    client_id: clientId,
-    redirect_uri: callbackUrl,
-    response_type: 'code',
-    scope: 'openid email profile',
-    access_type: 'online',
-    prompt: 'select_account',
-    state,
-  });
-
-  res.json({
-    url: `https://accounts.google.com/o/oauth2/v2/auth?${params.toString()}`,
-    callbackUrl,
-  });
-});
-
-function renderPopupCallbackHtml(payload: Record<string, unknown>, message: string): string {
-  // Escape '<' to prevent script tag breakout / XSS
-  const safeJson = JSON.stringify(payload).replace(/</g, '\\u003c');
-  return `<!doctype html>
-<html lang="fa" dir="rtl">
-  <head>
-    <meta charset="UTF-8" />
-    <title>اتصال حساب گوگل — هم‌زمان</title>
-    <style>
-      body { font-family: system-ui, sans-serif; display: flex; align-items: center; justify-content: center; min-height: 100vh; margin: 0; background: #F8FAFC; color: #0F172A; }
-      .box { background: #fff; border: 1px solid #E2E8F0; border-radius: 16px; padding: 24px 28px; text-align: center; max-width: 360px; }
-    </style>
-  </head>
-  <body>
-    <div class="box">
-      <p>${message.replace(/</g, '&lt;')}</p>
-    </div>
-    <script>
-      (function () {
-        var payload = ${safeJson};
-        if (window.opener) {
-          window.opener.postMessage(payload, '*');
-          window.close();
-        } else {
-          window.location.href = '/';
-        }
-      })();
-    </script>
-  </body>
-</html>`;
-}
-
-async function handleGoogleCallback(req: Request, res: Response) {
-  const code = typeof req.query.code === 'string' ? req.query.code : '';
-  const state = typeof req.query.state === 'string' ? req.query.state : '';
-  const oauthError = typeof req.query.error === 'string' ? req.query.error : '';
-
-  if (oauthError) {
-    res
-      .status(200)
-      .type('html')
-      .send(
-        renderPopupCallbackHtml(
-          { type: 'GOOGLE_AUTH_ERROR', error: 'ورود با حساب گوگل توسط کاربر لغو شد.' },
-          'ورود لغو شد. در حال بستن پنجره...'
-        )
-      );
-    return;
-  }
-
-  if (!code || !state || !consumeOAuthState(state)) {
-    res
-      .status(400)
-      .type('html')
-      .send(
-        renderPopupCallbackHtml(
-          { type: 'GOOGLE_AUTH_ERROR', error: 'درخواست ورود نامعتبر یا منقضی شده است.' },
-          'درخواست نامعتبر است.'
-        )
-      );
-    return;
-  }
-
-  const clientId = process.env.GOOGLE_CLIENT_ID?.trim();
-  const clientSecret = process.env.GOOGLE_CLIENT_SECRET?.trim();
-  if (!clientId || !clientSecret) {
-    res
-      .status(503)
-      .type('html')
-      .send(
-        renderPopupCallbackHtml(
-          { type: 'GOOGLE_AUTH_ERROR', error: 'کلیدهای Google OAuth روی سرور پیکربندی نشده است.' },
-          'خطای پیکربندی سرور.'
-        )
-      );
-    return;
-  }
-
-  try {
-    const tokenRes = await fetch('https://oauth2.googleapis.com/token', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-      body: new URLSearchParams({
-        code,
-        client_id: clientId,
-        client_secret: clientSecret,
-        redirect_uri: getGoogleCallbackUrl(req),
-        grant_type: 'authorization_code',
-      }),
-    });
-
-    if (!tokenRes.ok) {
-      throw new Error('Token exchange failed');
-    }
-
-    const tokenData = (await tokenRes.json()) as { access_token?: string };
-    if (!tokenData.access_token) {
-      throw new Error('Missing access_token');
-    }
-
-    const profileRes = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
-      headers: { Authorization: `Bearer ${tokenData.access_token}` },
-    });
-
-    if (!profileRes.ok) {
-      throw new Error('Failed to load Google profile');
-    }
-
-    const profile = (await profileRes.json()) as {
-      sub?: string;
-      email?: string;
-      email_verified?: boolean;
-      name?: string;
-      picture?: string;
-    };
-
-    if (!profile.sub || !profile.email || !profile.email_verified) {
-      throw new Error('Google email is not verified');
-    }
-
-    const uid = `g_${profile.sub}`;
-    const email = profile.email.trim().toLowerCase();
-    const displayName = clampString(profile.name || email.split('@')[0] || 'کاربر هم‌زمان', 100);
-    const photoURL = sanitizePhotoUrl(profile.picture);
-    const now = Date.now();
-
-    const existingUser = db
-      .prepare('SELECT * FROM users WHERE uid = ?')
-      .get(uid) as DbUserRow | undefined;
-
-    if (existingUser) {
-      db.prepare(
-        'UPDATE users SET email = ?, display_name = ?, photo_url = ?, updated_at = ? WHERE uid = ?'
-      ).run(email, displayName, photoURL, now, uid);
-      db.prepare(
-        'UPDATE workgroup_members SET display_name = ?, photo_url = ?, email = ? WHERE uid = ?'
-      ).run(displayName, photoURL, email, uid);
-    } else {
-      db.prepare(`
-        INSERT INTO users (
-          uid, email, display_name, photo_url, reminder_default_minutes,
-          browser_notifications_enabled, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, 15, 0, ?, ?)
-      `).run(uid, email, displayName, photoURL, now, now);
-    }
-
-    const freshUser = db.prepare('SELECT * FROM users WHERE uid = ?').get(uid) as DbUserRow;
-    const token = signSessionToken(uid, email);
-    setSessionCookie(req, res, token);
-
-    res
-      .status(200)
-      .type('html')
-      .send(
-        renderPopupCallbackHtml(
-          { type: 'GOOGLE_AUTH_SUCCESS', token, user: mapUser(freshUser) },
-          'ورود با موفقیت انجام شد! در حال انتقال به هم‌زمان...'
-        )
-      );
-  } catch (err) {
-    console.error('Google OAuth callback error:', err);
-    res
-      .status(500)
-      .type('html')
-      .send(
-        renderPopupCallbackHtml(
-          {
-            type: 'GOOGLE_AUTH_ERROR',
-            error: 'احراز هویت با گوگل تکمیل نشد. لطفاً نشانی بازگشت (Redirect URI) را بررسی کنید.',
-          },
-          'خطا در اتصال به گوگل.'
-        )
-      );
-  }
-}
-
-app.get(['/auth/google/callback', '/auth/google/callback/'], handleGoogleCallback);
 
 // --- Authenticated REST API Routes ---
 app.get('/api/me', requireAuth, (req: AuthedRequest, res) => {
@@ -1095,7 +1000,7 @@ app.delete('/api/workgroups/:groupId/members/:memberUid', requireAuth, (req: Aut
   res.json({ ok: true });
 });
 
-// Gmail Invitations
+// Email Invitations (requires acceptance by the invitee)
 app.post('/api/invitations', requireAuth, (req: AuthedRequest, res) => {
   const user = req.authUser!;
   const groupId = clampString(req.body?.groupId, 128);
@@ -1103,7 +1008,11 @@ app.post('/api/invitations', requireAuth, (req: AuthedRequest, res) => {
   const role = req.body?.role === 'admin' ? 'admin' : 'member';
 
   if (!isValidEmail(inviteeEmail)) {
-    res.status(400).json({ error: 'لطفاً یک آدرس جیمیل یا ایمیل معتبر وارد کنید.' });
+    res.status(400).json({ error: 'لطفاً یک آدرس ایمیل معتبر وارد کنید.' });
+    return;
+  }
+  if (inviteeEmail === user.email.toLowerCase()) {
+    res.status(400).json({ error: 'نمی‌توانید برای ایمیل خودتان دعوت‌نامه ارسال کنید.' });
     return;
   }
   const groupRow = getWorkgroupRow(groupId);
@@ -1112,7 +1021,6 @@ app.post('/api/invitations', requireAuth, (req: AuthedRequest, res) => {
     res.status(403).json({ error: 'شما عضو این گروه کاری نیستید.' });
     return;
   }
-  // If requireApproval is off, any colleague can invite peers; otherwise admin/owner invites
   if (groupRow.require_approval && membership.role !== 'admin' && groupRow.owner_id !== user.uid) {
     res.status(403).json({ error: 'فقط سرپرست گروه می‌تواند دعوت‌نامه ارسال کند.' });
     return;
@@ -1123,6 +1031,16 @@ app.post('/api/invitations', requireAuth, (req: AuthedRequest, res) => {
     .get(groupId, inviteeEmail);
   if (alreadyMember) {
     res.status(409).json({ error: 'این فرد هم‌اکنون عضو این گروه است.' });
+    return;
+  }
+
+  const pendingDup = db
+    .prepare(
+      "SELECT 1 FROM invitations WHERE group_id = ? AND invitee_email = ? AND status = 'pending'"
+    )
+    .get(groupId, inviteeEmail);
+  if (pendingDup) {
+    res.status(409).json({ error: 'برای این ایمیل قبلاً دعوت‌نامه در انتظار پذیرش ثبت شده است.' });
     return;
   }
 
@@ -1139,7 +1057,6 @@ app.post('/api/invitations', requireAuth, (req: AuthedRequest, res) => {
     db.prepare('SELECT * FROM invitations WHERE id = ?').get(id) as DbInviteRow
   );
 
-  // Real-time push to the invited colleague if online with that Gmail!
   sendToEmail(inviteeEmail, { type: 'invites:sync' });
   sendToUser(user.uid, { type: 'invites:sync' });
 
@@ -1471,7 +1388,6 @@ app.post('/api/workgroups/:groupId/items/:itemId/decide', requireAuth, (req: Aut
     return;
   }
 
-  // Completing a task is allowed for any member; approving/rejecting meetings requires admin if approval mode is on
   if (
     decision !== 'completed' &&
     groupRow.require_approval &&
@@ -1591,18 +1507,17 @@ async function startServer() {
       try {
         const msg = JSON.parse(String(raw)) as { type?: string; token?: string };
         if (msg.type === 'auth' && typeof msg.token === 'string') {
-          const payload = verifySessionToken(msg.token);
-          if (!payload) {
+          const userRow = lookupSessionUser(msg.token);
+          if (!userRow) {
             ws.close(4002, 'Invalid token');
             return;
           }
           clearTimeout(authTimeout);
-          authedUid = payload.uid;
-          authedEmail = payload.email;
+          authedUid = userRow.uid;
+          authedEmail = userRow.email;
           registerSocket(authedUid, authedEmail, ws);
           ws.send(JSON.stringify({ type: 'auth:ok' }));
 
-          // Broadcast presence update to all groups this user belongs to
           const groups = db
             .prepare('SELECT group_id FROM workgroup_members WHERE uid = ?')
             .all(authedUid) as Array<{ group_id: string }>;
@@ -1657,7 +1572,6 @@ async function startServer() {
 
   httpServer.listen(PORT, '0.0.0.0', () => {
     console.log(`Hamzaman server running on http://0.0.0.0:${PORT}`);
-    console.log(`Google OAuth Callback URL: ${getGoogleCallbackUrl()}`);
   });
 }
 

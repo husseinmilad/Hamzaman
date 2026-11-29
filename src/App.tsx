@@ -14,7 +14,6 @@ import {
 import type {
   AppNotification,
   AppTab,
-  AuthConfig,
   AuthUser,
   Invitation,
   MemberRole,
@@ -35,17 +34,19 @@ import {
   declineInvitationApi,
   deleteNotificationApi,
   deleteScheduleItemApi,
-  fetchAuthConfig,
   fetchBootstrap,
   fetchCurrentSession,
-  fetchGoogleAuthUrl,
   fetchWorkgroupState,
   getSessionToken,
+  isBundledAndroidApp,
+  loginApi,
   logoutApi,
   markAllNotificationsReadApi,
   markNotificationReadApi,
+  registerApi,
   removeMemberApi,
   sendInvitationApi,
+  setCustomSyncServerUrl,
   setSessionToken,
   updateMemberRoleApi,
   updatePreferencesApi,
@@ -89,36 +90,17 @@ function sortScheduleItems(list: ScheduleItem[]): ScheduleItem[] {
   });
 }
 
-function isAllowedOAuthOrigin(origin: string, appUrl?: string): boolean {
-  if (origin === window.location.origin) return true;
-  if (appUrl) {
-    try {
-      if (new URL(appUrl).origin === origin) return true;
-    } catch {
-      // ignore invalid URL
-    }
-  }
-  try {
-    const parsed = new URL(origin);
-    if (parsed.protocol === 'https:' && parsed.hostname.endsWith('.run.app')) return true;
-    if (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1') return true;
-  } catch {
-    return false;
-  }
-  return false;
-}
-
 export default function App() {
-  const [authConfig, setAuthConfig] = useState<AuthConfig | null>(null);
   const [authReady, setAuthReady] = useState(false);
   const [user, setUser] = useState<AuthUser | null>(null);
   const [authError, setAuthError] = useState<string | null>(null);
+  const [syncRevision, setSyncRevision] = useState(0);
 
   // User preferences
   const [reminderDefaultMinutes, setReminderDefaultMinutes] = useState(15);
   const [browserNotificationsEnabled, setBrowserNotificationsEnabled] = useState(false);
 
-  // Server & Real-Time WebSocket State
+  // Server / Standalone Local State
   const [workgroups, setWorkgroups] = useState<Workgroup[]>([]);
   const [workgroupsLoaded, setWorkgroupsLoaded] = useState(false);
   const [activeGroupId, setActiveGroupId] = useState<string>('');
@@ -134,10 +116,7 @@ export default function App() {
     activeGroupIdRef.current = activeGroupId;
   }, [activeGroupId]);
 
-  const authConfigRef = useRef<AuthConfig | null>(null);
-  useEffect(() => {
-    authConfigRef.current = authConfig;
-  }, [authConfig]);
+  const isAndroidApk = isBundledAndroidApp();
 
   // UI Navigation & Modals
   const [activeTab, setActiveTab] = useState<AppTab>('calendar');
@@ -212,17 +191,14 @@ export default function App() {
     setOnlineUids(state.onlineUids);
   }, []);
 
-  // Load Google OAuth config and restore HttpOnly session (for Android APK/TWA & PWA)
+  // Restore persistent session (server HttpOnly cookie or standalone Android local session)
   useEffect(() => {
     let active = true;
+    setAuthReady(false);
     (async () => {
       try {
-        const [cfg, session] = await Promise.all([
-          fetchAuthConfig().catch(() => null),
-          fetchCurrentSession().catch(() => ({ token: null, user: null })),
-        ]);
+        const session = await fetchCurrentSession().catch(() => ({ token: null, user: null }));
         if (!active) return;
-        setAuthConfig(cfg);
         if (session?.token && session?.user) {
           setSessionToken(session.token);
           setUser(session.user);
@@ -232,6 +208,9 @@ export default function App() {
             setSessionToken(null);
             setUser(null);
           }
+        } else {
+          setSessionToken(null);
+          setUser(null);
         }
       } finally {
         if (active) setAuthReady(true);
@@ -240,42 +219,7 @@ export default function App() {
     return () => {
       active = false;
     };
-  }, [loadBootstrap]);
-
-  // Listen for Google OAuth popup postMessage callback
-  useEffect(() => {
-    const handleMessage = async (event: MessageEvent) => {
-      if (!isAllowedOAuthOrigin(event.origin, authConfigRef.current?.appUrl)) {
-        return;
-      }
-      const data = event.data as
-        | { type?: 'GOOGLE_AUTH_SUCCESS'; token?: string; user?: AuthUser }
-        | { type?: 'GOOGLE_AUTH_ERROR'; error?: string }
-        | null;
-      if (!data || typeof data !== 'object') return;
-
-      if (data.type === 'GOOGLE_AUTH_SUCCESS' && data.token && data.user) {
-        setSessionToken(data.token);
-        setUser(data.user);
-        setAuthError(null);
-        setWorkgroupsLoaded(false);
-        try {
-          await loadBootstrap();
-        } catch (err) {
-          setAuthError(
-            err instanceof Error ? err.message : 'خطا در بارگذاری اطلاعات حساب کاربری.'
-          );
-          setSessionToken(null);
-          setUser(null);
-        }
-      } else if (data.type === 'GOOGLE_AUTH_ERROR') {
-        setAuthError(data.error || 'ورود با حساب گوگل انجام نشد.');
-      }
-    };
-
-    window.addEventListener('message', handleMessage);
-    return () => window.removeEventListener('message', handleMessage);
-  }, [loadBootstrap]);
+  }, [loadBootstrap, syncRevision]);
 
   // Load active workgroup members & items whenever activeGroupId changes
   useEffect(() => {
@@ -398,47 +342,51 @@ export default function App() {
     [items]
   );
 
-  // Auth Handlers
-  const handleSignIn = async () => {
+  // Auth Handlers (Email + Password)
+  const completeAuth = async (token: string, authedUser: AuthUser) => {
+    setSessionToken(token);
+    setUser(authedUser);
     setAuthError(null);
+    setWorkgroupsLoaded(false);
     try {
-      const { url } = await fetchGoogleAuthUrl();
-      const isStandaloneApp =
-        window.matchMedia('(display-mode: standalone)').matches ||
-        window.matchMedia('(display-mode: fullscreen)').matches ||
-        document.referrer.startsWith('android-app://');
-
-      // On Android APK (TWA) or installed PWA, full-page redirect works cleanly via HttpOnly cookie
-      if (isStandaloneApp && window.top === window.self) {
-        window.location.href = url;
-        return;
-      }
-
-      const width = 540;
-      const height = 680;
-      const left = Math.max(0, Math.round(window.screenX + (window.outerWidth - width) / 2));
-      const top = Math.max(0, Math.round(window.screenY + (window.outerHeight - height) / 2));
-      const popup = window.open(
-        url,
-        'hamzaman_google_oauth',
-        `width=${width},height=${height},left=${left},top=${top},menubar=no,toolbar=no,status=no`
-      );
-      if (!popup) {
-        if (window.top === window.self) {
-          window.location.href = url;
-          return;
-        }
-        setAuthError(
-          'مرورگر پنجره ورود گوگل را مسدود کرده است. لطفاً اجازه باز شدن پاپ‌آپ (Popup) را فعال کرده و دوباره تلاش کنید.'
-        );
-      }
+      await loadBootstrap();
     } catch (err) {
-      setAuthError(
-        err instanceof Error
-          ? err.message
-          : 'امکان شروع ورود با گوگل وجود ندارد. لطفاً تنظیمات اتصال گوگل را بررسی کنید.'
-      );
+      setSessionToken(null);
+      setUser(null);
+      throw err;
     }
+  };
+
+  const handleLogin = async (params: { email: string; password: string }) => {
+    setAuthError(null);
+    const { token, user: authedUser } = await loginApi(params);
+    await completeAuth(token, authedUser);
+  };
+
+  const handleRegister = async (params: {
+    displayName: string;
+    email: string;
+    password: string;
+  }) => {
+    setAuthError(null);
+    const { token, user: authedUser } = await registerApi(params);
+    await completeAuth(token, authedUser);
+  };
+
+  const handleChangeSyncServer = (url: string) => {
+    setCustomSyncServerUrl(url);
+    setSessionToken(null);
+    setUser(null);
+    setWorkgroups([]);
+    setWorkgroupsLoaded(false);
+    setActiveGroupId('');
+    setMembers([]);
+    setOnlineUids([]);
+    setItems([]);
+    setIncomingInvites([]);
+    setSentInvites([]);
+    setNotifications([]);
+    setSyncRevision((prev) => prev + 1);
   };
 
   const handleSignOut = () => {
@@ -473,7 +421,7 @@ export default function App() {
     setActiveTab('team');
     pushToast({
       title: 'گروه کاری ایجاد شد',
-      body: 'اکنون می‌توانید همکاران و افراد مورد نظر را با آدرس جیمیل به گروه دعوت کنید.',
+      body: 'اکنون می‌توانید همکاران و افراد مورد نظر را با آدرس ایمیل به گروه دعوت کنید.',
       tone: 'success',
     });
   };
@@ -676,8 +624,8 @@ export default function App() {
     });
     setSentInvites((prev) => [invitation, ...prev]);
     pushToast({
-      title: 'دعوت‌نامه جیمیل ثبت شد',
-      body: `به محض ورود ${inviteeEmail} با جیمیل خود، دعوت‌نامه به او نمایش داده می‌شود.`,
+      title: 'دعوت‌نامه ایمیلی ثبت شد',
+      body: `به محض ورود ${inviteeEmail}، دعوت‌نامه برای تایید پذیرش به او نمایش داده می‌شود.`,
       tone: 'success',
     });
   };
@@ -800,7 +748,12 @@ export default function App() {
   if (!user) {
     return (
       <>
-        <LoginView authConfig={authConfig} onSignIn={handleSignIn} errorMessage={authError} />
+        <LoginView
+          onLogin={handleLogin}
+          onRegister={handleRegister}
+          onChangeSyncServer={handleChangeSyncServer}
+          errorMessage={authError}
+        />
         <OfflineIndicator />
       </>
     );
@@ -935,7 +888,7 @@ export default function App() {
         </nav>
 
         <div className="p-4 border-t border-slate-100 space-y-3">
-          <PWAInstallButton />
+          {!isAndroidApk && <PWAInstallButton />}
           <div className="flex items-center justify-between gap-2 pt-1">
             <div className="flex items-center gap-2.5 min-w-0">
               {user.photoURL ? (
@@ -1010,9 +963,11 @@ export default function App() {
 
           {/* Right/End Controls: PWA Install (mobile compact) + Live Notifications Bell + Sign Out (mobile) */}
           <div className="flex items-center gap-2 shrink-0">
-            <div className="lg:hidden">
-              <PWAInstallButton compact />
-            </div>
+            {!isAndroidApk && (
+              <div className="lg:hidden">
+                <PWAInstallButton compact />
+              </div>
+            )}
 
             <button
               type="button"
@@ -1127,6 +1082,7 @@ export default function App() {
               onUpdateGroupSettings={handleUpdateGroupSettings}
               onUpdateNotificationPrefs={handleUpdateNotificationPrefs}
               onOpenCreateNewGroup={() => setShowCreateGroupModal(true)}
+              onChangeSyncServer={handleChangeSyncServer}
             />
           )}
         </main>
