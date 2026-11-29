@@ -8,9 +8,9 @@ on:
   workflow_dispatch:
     inputs:
       app_url:
-        description: 'Live HTTPS URL of Hamzaman (defaults to Shared Cloud Run URL)'
+        description: 'Live HTTPS URL of Hamzaman (defaults to active Dev URL; switch to ais-pre after Sharing/Deploying)'
         required: false
-        default: 'https://ais-pre-naikfg53sia6sorqgnxwjz-702625055292.europe-west3.run.app'
+        default: 'https://ais-dev-naikfg53sia6sorqgnxwjz-702625055292.europe-west3.run.app'
       create_release:
         description: 'Publish APK as a GitHub Release'
         type: boolean
@@ -117,7 +117,7 @@ jobs:
         run: |
           TARGET_URL="${INPUT_URL:-$VAR_URL}"
           if [ -z "$TARGET_URL" ]; then
-            TARGET_URL="https://ais-pre-naikfg53sia6sorqgnxwjz-702625055292.europe-west3.run.app"
+            TARGET_URL="https://ais-dev-naikfg53sia6sorqgnxwjz-702625055292.europe-west3.run.app"
           fi
           echo "TARGET_APP_URL=${TARGET_URL}" >> "$GITHUB_ENV"
           echo "Building Android APK pointing to: ${TARGET_URL}"

@@ -4,10 +4,10 @@ plugins {
 
 def rawAppUrl = (project.hasProperty('appUrl') && project.property('appUrl').toString().trim())
         ? project.property('appUrl').toString().trim()
-        : 'https://ais-pre-naikfg53sia6sorqgnxwjz-702625055292.europe-west3.run.app'
+        : 'https://ais-dev-naikfg53sia6sorqgnxwjz-702625055292.europe-west3.run.app'
 def cleanAppUrl = rawAppUrl.replaceAll('/+$', '')
 def parsedUri = new java.net.URI(cleanAppUrl)
-def appHost = parsedUri.host ?: 'ais-pre-naikfg53sia6sorqgnxwjz-702625055292.europe-west3.run.app'
+def appHost = parsedUri.host ?: 'ais-dev-naikfg53sia6sorqgnxwjz-702625055292.europe-west3.run.app'
 
 def keystorePath = System.getenv('KEYSTORE_PATH')
 def keystorePassword = System.getenv('ANDROID_KEYSTORE_PASSWORD')
