@@ -26,6 +26,15 @@ import androidx.core.app.NotificationCompat;
 import androidx.core.app.NotificationManagerCompat;
 import androidx.webkit.WebViewAssetLoader;
 
+import com.google.android.gms.auth.api.signin.GoogleSignIn;
+import com.google.android.gms.auth.api.signin.GoogleSignInAccount;
+import com.google.android.gms.auth.api.signin.GoogleSignInClient;
+import com.google.android.gms.auth.api.signin.GoogleSignInOptions;
+import com.google.android.gms.common.api.ApiException;
+import com.google.android.gms.tasks.Task;
+
+import org.json.JSONObject;
+
 import java.io.IOException;
 import java.io.InputStream;
 import java.util.Locale;
@@ -36,9 +45,11 @@ public class MainActivity extends Activity {
     private static final String START_URL = "https://" + APP_HOST + "/index.html";
     private static final String NOTIFICATION_CHANNEL_ID = "hamzaman_alerts";
     private static final int REQ_NOTIF_PERMISSION = 1001;
+    private static final int REQ_GOOGLE_SIGN_IN = 1002;
 
     private final AtomicInteger notificationSeq = new AtomicInteger(100);
     private WebView webView;
+    private GoogleSignInClient googleSignInClient;
 
     @SuppressLint("SetJavaScriptEnabled")
     @Override
@@ -47,6 +58,11 @@ public class MainActivity extends Activity {
 
         createNotificationChannel();
         requestNotificationPermissionIfNeeded();
+
+        GoogleSignInOptions googleOptions = new GoogleSignInOptions.Builder(
+                GoogleSignInOptions.DEFAULT_SIGN_IN
+        ).requestEmail().build();
+        googleSignInClient = GoogleSignIn.getClient(this, googleOptions);
 
         webView = new WebView(this);
         webView.setLayoutParams(new ViewGroup.LayoutParams(
@@ -118,6 +134,52 @@ public class MainActivity extends Activity {
             webView.restoreState(savedInstanceState);
         } else {
             webView.loadUrl(START_URL);
+        }
+    }
+
+    private void sendGoogleResult(JSONObject result) {
+        runOnUiThread(() -> {
+            if (webView == null) return;
+            String payload = JSONObject.quote(result.toString());
+            webView.evaluateJavascript(
+                    "window.__HAMZAMAN_GOOGLE_RESULT__ && window.__HAMZAMAN_GOOGLE_RESULT__(" + payload + ");",
+                    null
+            );
+        });
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode != REQ_GOOGLE_SIGN_IN) return;
+
+        try {
+            Task<GoogleSignInAccount> task = GoogleSignIn.getSignedInAccountFromIntent(data);
+            GoogleSignInAccount account = task.getResult(ApiException.class);
+            JSONObject result = new JSONObject();
+            result.put("id", account.getId() != null ? account.getId() : "");
+            result.put("email", account.getEmail() != null ? account.getEmail() : "");
+            result.put("displayName", account.getDisplayName() != null ? account.getDisplayName() : "");
+            result.put("photoURL", account.getPhotoUrl() != null ? account.getPhotoUrl().toString() : "");
+            sendGoogleResult(result);
+        } catch (ApiException exception) {
+            JSONObject result = new JSONObject();
+            try {
+                result.put("error", exception.getStatusCode() == 12501
+                        ? "ورود با گوگل لغو شد."
+                        : "ورود با گوگل انجام نشد. اتصال اینترنت و تنظیمات OAuth را بررسی کنید. (کد " + exception.getStatusCode() + ")");
+            } catch (Exception ignored) {
+                // JSONObject construction should not fail for a plain string.
+            }
+            sendGoogleResult(result);
+        } catch (Exception exception) {
+            JSONObject result = new JSONObject();
+            try {
+                result.put("error", "دریافت اطلاعات حساب گوگل ناموفق بود.");
+            } catch (Exception ignored) {
+                // JSONObject construction should not fail for a plain string.
+            }
+            sendGoogleResult(result);
         }
     }
 
@@ -199,6 +261,32 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public boolean isAndroidApp() {
             return true;
+        }
+
+        @JavascriptInterface
+        public void signInWithGoogle() {
+            runOnUiThread(() -> {
+                try {
+                    startActivityForResult(googleSignInClient.getSignInIntent(), REQ_GOOGLE_SIGN_IN);
+                } catch (Exception exception) {
+                    JSONObject result = new JSONObject();
+                    try {
+                        result.put("error", "امکان باز کردن صفحه ورود گوگل وجود ندارد.");
+                    } catch (Exception ignored) {
+                        // Ignore JSON construction failure.
+                    }
+                    sendGoogleResult(result);
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void signOutGoogle() {
+            runOnUiThread(() -> {
+                if (googleSignInClient != null) {
+                    googleSignInClient.signOut();
+                }
+            });
         }
 
         @JavascriptInterface
