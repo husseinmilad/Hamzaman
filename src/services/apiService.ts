@@ -51,6 +51,7 @@ export function signInWithGoogleNative(): Promise<NativeGoogleProfile> {
     }
 
     let settled = false;
+    let timeoutId = 0;
     const finish = (error?: Error, profile?: NativeGoogleProfile) => {
       if (settled) return;
       settled = true;
@@ -60,7 +61,7 @@ export function signInWithGoogleNative(): Promise<NativeGoogleProfile> {
       else if (profile) resolve(profile);
       else reject(new Error('پاسخ معتبری از گوگل دریافت نشد.'));
     };
-    const timeoutId = window.setTimeout(
+    timeoutId = window.setTimeout(
       () => finish(new Error('زمان ورود با گوگل به پایان رسید. دوباره تلاش کنید.')),
       120000
     );
