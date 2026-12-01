@@ -24,6 +24,7 @@ import { PWAInstallButton } from './PWAInstallButton';
 
 interface LoginViewProps {
   onLogin: (params: { email: string; password: string }) => Promise<void>;
+  onGoogleLogin?: () => Promise<void>;
   onRegister: (params: { displayName: string; email: string; password: string }) => Promise<void>;
   onChangeSyncServer?: (url: string) => void;
   errorMessage: string | null;
@@ -32,6 +33,7 @@ interface LoginViewProps {
 export const LoginView: React.FC<LoginViewProps> = ({
   onLogin,
   onRegister,
+  onGoogleLogin,
   onChangeSyncServer,
   errorMessage,
 }) => {
@@ -91,6 +93,22 @@ export const LoginView: React.FC<LoginViewProps> = ({
     }
   };
 
+  const handleGoogleSubmit = async () => {
+    setLocalError(null);
+    if (!onGoogleLogin) {
+      setLocalError('ورود با گوگل در این نسخه فعال نشده است.');
+      return;
+    }
+    setSubmitting(true);
+    try {
+      await onGoogleLogin();
+    } catch (err) {
+      setLocalError(err instanceof Error ? err.message : 'ورود با گوگل ناموفق بود.');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
   const handleSaveSyncServer = async () => {
     setSyncMessage(null);
     const cleaned = syncUrlInput.trim().replace(/\/+$/, '');
@@ -115,6 +133,108 @@ export const LoginView: React.FC<LoginViewProps> = ({
   };
 
   const displayedError = localError || errorMessage;
+
+  // Native Google sign-in is intentionally limited to the installed Android APK.
+  // The web/PWA keeps its existing email/password flow.
+  if (isAndroidApk) {
+    return (
+      <div className="min-h-screen bg-[#F8FAFC] flex flex-col" dir="rtl">
+        <header className="w-full max-w-3xl mx-auto flex items-center gap-3 px-5 py-5">
+          {emblemLoaded ? (
+            <img
+              src="/src/assets/images/hamzaman_brand_emblem_1795937813755.jpg"
+              alt="لوگوی هم‌زمان"
+              onError={() => setEmblemLoaded(false)}
+              className="h-11 w-11 rounded-xl object-cover shadow-xs"
+            />
+          ) : (
+            <div className="h-11 w-11 rounded-xl bg-[#1E3A5F] text-white flex items-center justify-center font-bold text-lg">هـ</div>
+          )}
+          <span className="text-xl font-extrabold text-[#1E3A5F]">هم‌زمان</span>
+        </header>
+
+        <main className="flex-1 flex items-center justify-center px-4 py-6">
+          <section className="w-full max-w-md rounded-3xl border border-slate-200 bg-white p-6 sm:p-8 shadow-sm">
+            <p className="text-xs font-semibold text-[#0D9488]">مدیریت جلسات، کارها و رویدادها</p>
+            <h1 className="mt-2 text-2xl font-extrabold text-[#0F172A]">ورود به هم‌زمان</h1>
+            <p className="mt-2 text-sm leading-7 text-slate-600">
+              برای ورود امن، حساب گوگل خود را انتخاب کنید. حساب‌های قبلی این گوشی با همان نشانی ایمیل حفظ می‌شوند.
+            </p>
+
+            {displayedError && (
+              <div className="mt-5 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-xs font-medium text-red-700 leading-relaxed">
+                {displayedError}
+              </div>
+            )}
+
+            <button
+              type="button"
+              onClick={handleGoogleSubmit}
+              disabled={submitting}
+              className="mt-6 w-full min-h-[54px] rounded-2xl border border-slate-200 bg-white hover:bg-slate-50 text-[#1E293B] font-bold text-sm flex items-center justify-center gap-3 transition-colors shadow-xs disabled:opacity-60 cursor-pointer"
+            >
+              {submitting ? (
+                <Loader2 className="h-5 w-5 animate-spin text-[#1E3A5F]" />
+              ) : (
+                <span className="text-xl font-extrabold" aria-hidden="true">
+                  <span className="text-[#4285F4]">G</span>
+                </span>
+              )}
+              <span>{submitting ? 'در حال اتصال به گوگل...' : 'ورود با حساب گوگل'}</span>
+            </button>
+
+            <p className="mt-4 text-center text-[11px] leading-6 text-slate-500">
+              احراز هویت مستقیماً با سرویس گوگل اندروید انجام می‌شود و از Firebase Authentication استفاده نمی‌شود.
+            </p>
+
+            <div className="mt-6 border-t border-slate-100 pt-4">
+              <button
+                type="button"
+                onClick={() => setShowSyncSettings((prev) => !prev)}
+                className="w-full min-h-[40px] flex items-center justify-between text-xs font-semibold text-slate-500 hover:text-[#1E3A5F] cursor-pointer"
+              >
+                <span className="inline-flex items-center gap-1.5">
+                  <Server className="h-3.5 w-3.5 text-[#0D9488]" />
+                  {getCustomSyncServerUrl() ? 'تنظیمات سرور همگام‌سازی' : 'تنظیم سرور همگام‌سازی (اختیاری)'}
+                </span>
+                {showSyncSettings ? <ChevronUp className="h-4 w-4" /> : <ChevronDown className="h-4 w-4" />}
+              </button>
+
+              {showSyncSettings && (
+                <div className="mt-3 space-y-2.5 rounded-2xl bg-[#F8FAFC] border border-slate-200 p-3.5">
+                  <p className="text-[11px] text-slate-600 leading-relaxed">
+                    در حالت پیش‌فرض اطلاعات روی همین گوشی ذخیره می‌شود. برای همگام‌سازی چند دستگاه، نشانی سرور مشترک را وارد کنید.
+                  </p>
+                  <input
+                    type="url"
+                    dir="ltr"
+                    value={syncUrlInput}
+                    onChange={(e) => setSyncUrlInput(e.target.value)}
+                    placeholder="https://your-server-url"
+                    className="w-full min-h-[42px] rounded-xl border border-slate-200 bg-white px-3 text-xs text-left text-[#0F172A] focus:border-[#0D9488] focus:outline-none"
+                  />
+                  {syncMessage && (
+                    <p className={`text-[11px] font-medium ${syncMessage.tone === 'ok' ? 'text-emerald-700' : 'text-red-600'}`}>
+                      {syncMessage.text}
+                    </p>
+                  )}
+                  <button
+                    type="button"
+                    disabled={testingSync}
+                    onClick={handleSaveSyncServer}
+                    className="w-full min-h-[40px] rounded-xl bg-[#0D9488] hover:bg-[#0F766E] text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 disabled:opacity-60 cursor-pointer"
+                  >
+                    {testingSync ? <Loader2 className="h-4 w-4 animate-spin" /> : <Check className="h-4 w-4" />}
+                    <span>{syncUrlInput.trim() ? 'تست و اتصال به سرور' : 'بازگشت به حالت مستقل'}</span>
+                  </button>
+                </div>
+              )}
+            </div>
+          </section>
+        </main>
+      </div>
+    );
+  }
 
   return (
     <div className="min-h-screen bg-[#F8FAFC] flex flex-col" dir="rtl">
