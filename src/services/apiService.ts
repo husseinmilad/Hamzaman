@@ -26,7 +26,76 @@ declare global {
     HamzamanAndroid?: {
       isAndroidApp?: () => boolean;
       showNotification?: (title: string, body: string) => void;
+      signInWithGoogle?: () => void;
+      signOutGoogle?: () => void;
     };
+  }
+  interface Window {
+    __HAMZAMAN_GOOGLE_RESULT__?: (rawResult: string) => void;
+  }
+}
+
+export interface NativeGoogleProfile {
+  id: string;
+  email: string;
+  displayName: string;
+  photoURL: string;
+}
+
+export function signInWithGoogleNative(): Promise<NativeGoogleProfile> {
+  return new Promise((resolve, reject) => {
+    const bridge = typeof window !== 'undefined' ? window.HamzamanAndroid : undefined;
+    if (!isBundledAndroidApp() || !bridge?.signInWithGoogle) {
+      reject(new Error('ورود با گوگل فقط در نسخه نصب‌شده اندروید در دسترس است.'));
+      return;
+    }
+
+    let settled = false;
+    let timeoutId = 0;
+    const finish = (error?: Error, profile?: NativeGoogleProfile) => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(timeoutId);
+      window.__HAMZAMAN_GOOGLE_RESULT__ = undefined;
+      if (error) reject(error);
+      else if (profile) resolve(profile);
+      else reject(new Error('پاسخ معتبری از گوگل دریافت نشد.'));
+    };
+    timeoutId = window.setTimeout(
+      () => finish(new Error('زمان ورود با گوگل به پایان رسید. دوباره تلاش کنید.')),
+      120000
+    );
+
+    window.__HAMZAMAN_GOOGLE_RESULT__ = (rawResult: string) => {
+      try {
+        const result = JSON.parse(rawResult) as NativeGoogleProfile & { error?: string };
+        if (result.error) {
+          finish(new Error(result.error));
+          return;
+        }
+        if (!result.id || !result.email) {
+          finish(new Error('اطلاعات حساب گوگل کامل دریافت نشد.'));
+          return;
+        }
+        finish(undefined, result);
+      } catch {
+        finish(new Error('پاسخ ورود گوگل قابل خواندن نیست.'));
+      }
+    };
+
+    try {
+      bridge.signInWithGoogle();
+    } catch {
+      finish(new Error('امکان اجرای ورود گوگل در اندروید وجود ندارد.'));
+    }
+  });
+}
+
+export function signOutGoogleNative(): void {
+  try {
+    window.HamzamanAndroid?.signOutGoogle?.();
+  } catch {
+    // Native Google sign-out is best-effort; app session is cleared independently.
   }
 }
 
@@ -167,6 +236,13 @@ export function loginApi(params: {
     method: 'POST',
     body: JSON.stringify(params),
   });
+}
+
+export function googleLoginApi(profile: NativeGoogleProfile): Promise<{ token: string; user: AuthUser }> {
+  if (getBackendMode() !== 'local') {
+    throw new Error('ورود گوگل در حال حاضر برای حالت مستقل APK فعال است. برای ورود با گوگل روی سرور مشترک، تنظیم احراز هویت سرور نیز لازم است.');
+  }
+  return localEngine.loginWithGoogle(profile);
 }
 
 export function fetchCurrentSession(): Promise<{ token: string | null; user: AuthUser | null }> {

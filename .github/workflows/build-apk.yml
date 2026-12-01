@@ -5,6 +5,8 @@ on:
     branches: [main, master]
     tags:
       - 'v*'
+  pull_request:
+    branches: [main, master]
   workflow_dispatch:
     inputs:
       create_release:
@@ -106,6 +108,10 @@ jobs:
             echo "Generated self-signed CI keystore so the APK installs directly on Android."
           fi
 
+      - name: Show Google OAuth signing certificate SHA-1
+        run: |
+          keytool -list -v -keystore "$KEYSTORE_PATH" -storepass "$ANDROID_KEYSTORE_PASSWORD" -alias "$ANDROID_KEY_ALIAS" | grep -E "SHA1:|SHA-1:"
+
       - name: Build signed standalone Android APK
         run: |
           gradle -p android assembleRelease --no-daemon --stacktrace
@@ -134,5 +140,6 @@ jobs:
           body: |
             فایل نصبی اندروید مستقل اپلیکیشن **هم‌زمان** (APK) به‌صورت خودکار ساخته و امضا شد.
             - اجرای کاملاً مستقل روی گوشی بدون نیاز به سرور خارجی (بدون خطای ۴۰۴).
-            - ورود و ثبت‌نام با ایمیل و رمز عبور، ارسال و پذیرش دعوت‌نامه ایمیلی، تقویم کامل شمسی، فونت وزیر و یادآور جلسات.
+            - ورود مستقیم با حساب گوگل در نسخه اندروید، بدون Firebase Authentication.
+            - ارسال و پذیرش دعوت‌نامه، تقویم کامل شمسی، فونت وزیر و یادآور جلسات.
           files: release-output/hamzaman-android.apk
