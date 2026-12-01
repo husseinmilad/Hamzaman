@@ -18,6 +18,7 @@ const SESSION_STORAGE_KEY = 'hamzaman_local_session_v1';
 
 interface LocalUserRecord extends AuthUser {
   passwordHash: string;
+  googleId?: string;
   createdAt: number;
   updatedAt: number;
 }
@@ -220,6 +221,50 @@ function pushLocalNotifications(
 }
 
 export const localEngine = {
+  async loginWithGoogle(profile: {
+    id: string;
+    email: string;
+    displayName: string;
+    photoURL: string;
+  }): Promise<{ token: string; user: AuthUser }> {
+    const email = profile.email.trim().toLowerCase().slice(0, 254);
+    if (!isValidEmail(email) || !profile.id) {
+      throw new Error('اطلاعات حساب گوگل معتبر نیست.');
+    }
+
+    const db = readDb();
+    const now = Date.now();
+    let userRec = db.users.find((u) => u.email.toLowerCase() === email);
+
+    if (userRec) {
+      // Link an existing local account by its verified Google email without
+      // changing its UID, groups, memberships, invitations, or stored data.
+      userRec.googleId = profile.id;
+      if (profile.displayName?.trim()) userRec.displayName = profile.displayName.trim().slice(0, 100);
+      if (profile.photoURL) userRec.photoURL = profile.photoURL;
+      userRec.updatedAt = now;
+    } else {
+      userRec = {
+        uid: genId('usr'),
+        email,
+        displayName: (profile.displayName || email.split('@')[0]).trim().slice(0, 100),
+        photoURL: profile.photoURL || '',
+        passwordHash: '',
+        googleId: profile.id,
+        reminderDefaultMinutes: 15,
+        browserNotificationsEnabled: true,
+        createdAt: now,
+        updatedAt: now,
+      };
+      db.users.push(userRec);
+    }
+
+    writeDb(db);
+    const token = genId('gses');
+    writeSession({ token, uid: userRec.uid, email: userRec.email, createdAt: now });
+    return { token, user: toPublicUser(userRec) };
+  },
+
   async register(params: {
     displayName: string;
     email: string;
