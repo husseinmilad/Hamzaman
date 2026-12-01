@@ -38,6 +38,9 @@ import {
   fetchCurrentSession,
   fetchWorkgroupState,
   getSessionToken,
+  googleLoginApi,
+  signInWithGoogleNative,
+  signOutGoogleNative,
   isBundledAndroidApp,
   loginApi,
   logoutApi,
@@ -357,6 +360,13 @@ export default function App() {
     }
   };
 
+  const handleGoogleLogin = async () => {
+    setAuthError(null);
+    const profile = await signInWithGoogleNative();
+    const { token, user: authedUser } = await googleLoginApi(profile);
+    await completeAuth(token, authedUser);
+  };
+
   const handleLogin = async (params: { email: string; password: string }) => {
     setAuthError(null);
     const { token, user: authedUser } = await loginApi(params);
@@ -391,6 +401,7 @@ export default function App() {
 
   const handleSignOut = () => {
     logoutApi().catch(() => {});
+    signOutGoogleNative();
     setSessionToken(null);
     setUser(null);
     setWorkgroups([]);
@@ -750,6 +761,7 @@ export default function App() {
       <>
         <LoginView
           onLogin={handleLogin}
+          onGoogleLogin={handleGoogleLogin}
           onRegister={handleRegister}
           onChangeSyncServer={handleChangeSyncServer}
           errorMessage={authError}
