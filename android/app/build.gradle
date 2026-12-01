@@ -17,6 +17,12 @@ def hasReleaseKeystore = keystorePath != null &&
         keyPasswordVal != null &&
         !keyPasswordVal.trim().isEmpty()
 
+// Newer Play Services bundles Kotlin stdlib classes already merged into kotlin-stdlib.
+configurations.configureEach {
+    exclude group: 'org.jetbrains.kotlin', module: 'kotlin-stdlib-jdk7'
+    exclude group: 'org.jetbrains.kotlin', module: 'kotlin-stdlib-jdk8'
+}
+
 android {
     namespace 'ir.hamzaman.app'
     compileSdk 34
